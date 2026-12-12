@@ -147,6 +147,7 @@ sequenceDiagram
 2. **Qualidade de separação:** O pipeline utiliza `BS-RoFormer` ou `HTDemucs` (`htdemucs_ft`) quando o compositor envia apenas uma faixa mista. Se o compositor já possuir a base instrumental isolada e a faixa guia, o pipeline permite envio dual-track, evitando artefatos de separação.
 3. **Alinhamento forçado (Forced Alignment) em PT-BR:** Em vez de depender apenas de transcrição livre (que erra gírias e rimas), a letra informada pelo compositor é usada como texto-âncora para alinhamento fonético forçado sobre o stem vocal (`WhisperX` / `wav2vec2` PT-BR). O resultado sai diretamente no formato `lyrics.json` com timestamps por palavra (`t0`, `t1` em milissegundos).
 4. **Kit Vertical (Reels/TikTok):** Após a publicação, um job separado gera um vídeo `1080x1920` (MP4 H.264 + AAC) com capa, nome da música, `@compositor`, letra sincronizada animada e chamada *"Cante minha música nos bares parceiros Spotkê"*.
+5. **Separação local em lote (pré-produção):** Para montar a base inicial de músicas existentes sem custo de GPU na nuvem, há um kit local em [`workers/audio-pipeline/local-1050ti/`](../workers/audio-pipeline/local-1050ti/README.md) que separa voz/instrumental em massa com MDX-Net Inst HQ 3 (`audio-separator`) numa GTX 1050 Ti (Pascal, 4 GB), com versões fixadas da linha CUDA 12.1 — CUDA 13/PyTorch cu128+ não suportam mais essa geração. É ferramenta de preparação de catálogo, não substitui o worker de produção (BS-RoFormer/HTDemucs + WhisperX).
 
 ---
 

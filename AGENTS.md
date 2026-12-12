@@ -29,3 +29,43 @@ Este arquivo fornece o contexto compartilhado do projeto **Spotkê** para qualqu
 - **Segurança:** Nunca commitar credenciais, tokens, chaves de API ou arquivos `.env`. Sempre manter `.env.example` atualizado quando novas variáveis surgirem.
 - **Fluxo com Git:** Trabalhar em branches separadas por tarefa/módulo (`feat/...`, `fix/...`) e abrir Pull Request para a `main`.
 - **Evolução da documentação:** Toda decisão técnica relevante (stack escolhida, modelo de dados, integrações de IA, infraestrutura e contratos de API) deve ser registrada em `docs/arquitetura.md` assim que definida.
+
+## 5. Pipeline Local de Separação (GPU do Isar)
+
+Contexto para continuar o trabalho de catálogo no PC do Isar sem perder o
+que já foi decidido e testado:
+
+- **Hardware:** GTX 1050 Ti (Pascal, compute 6.1, 4 GB de VRAM), i5 de
+  4ª geração, 16 GB de RAM, Windows + PowerShell.
+- **Direção do catálogo:** músicas **existentes**, fornecidas em
+  MP3/WAV/FLAC. A IA separa voz x instrumental e depois sincroniza a
+  letra. Não gerar músicas novas com IA.
+- **Kit pronto:** [`workers/audio-pipeline/local-1050ti/`](workers/audio-pipeline/local-1050ti/README.md)
+  com `processar.ps1` para lote: joga os arquivos em `entrada/`, roda o
+  script e cada música ganha subpasta em `saida/` com instrumental e
+  vocal em FLAC. Rodar de novo pula o que já tem os dois stems e
+  reprocessa resultado parcial. `entrada/`, `saida/`, `.venv/` e modelos
+  nunca vão para o Git.
+- **Modelo e parâmetros:** `UVR-MDX-NET-Inst_HQ_3.onnx` (MDX-Net) via
+  `audio-separator`, `mdx_segment_size=256`, batch 1. Se faltar VRAM em
+  música longa, baixar o segment size para 128. BS-RoFormer não é para
+  lote nos 4 GB (estoura memória ou fica lento demais); fica para nuvem
+  ou teste pontual de qualidade.
+- **Versões fixadas — não atualizar:** `torch==2.4.1+cu121`,
+  `onnxruntime-gpu==1.19.2`, `audio-separator[gpu]==0.30.0`, Python 3.11.
+  CUDA 13 e PyTorch cu128+ abandonaram Pascal: instalar “o mais novo” faz
+  a 1050 Ti não ser usada ou dá erro de kernel. Se algo pedir upgrade,
+  recusar e manter a linha CUDA 12.1.
+- **Validação antes do lote:** rodar `audio-separator --env_info` e
+  confirmar `CUDAExecutionProvider available`; depois separar 1 música
+  curta e conferir no log que rodou em GPU, não em CPU. Só então deixar
+  o lote trabalhando (pode rodar à noite e retomar, o script é
+  idempotente).
+- **Referência já medida:** “Tudo Sobre Você / Morada” (8min27, MP3
+  183 kbps) foi separada com esse mesmo modelo em CPU em 15min24,
+  gerando instrumental e vocal utilizáveis. Na 1050 Ti o tempo deve cair
+  bastante; registrar o tempo real aqui quando medir.
+- **Próxima etapa depois da separação:** letra sincronizada sobre o
+  vocal separado (Whisper medium/small ou WhisperX; large fica no limite
+  dos 4 GB), gerando `lyrics.json` com timestamps por palavra no formato
+  que o player consome, e normalização para -14 LUFS dos stems finais.
