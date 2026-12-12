@@ -1,0 +1,6 @@
+dist
+.next
+.turbo
+node_modules
+drizzle
+pnpm-lock.yaml
