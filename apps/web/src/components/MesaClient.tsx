@@ -901,6 +901,26 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
                 )}
               </section>
             )}
+
+            {/* Rodapé do Cardápio: Chamada para Compositores */}
+            <footer className="retro-box mt-2 border-[#b829ff] bg-[#111118] p-4">
+              <p className="text-[10px] font-black tracking-widest text-[#b829ff] uppercase">
+                [ VOCÊ COMPÕE MÚSICAS? ]
+              </p>
+              <p className="mt-1 text-xs font-bold text-white">
+                COLOQUE SUAS MÚSICAS NO SPOTKÊ!
+              </p>
+              <p className="mt-1 text-[11px] text-zinc-300">
+                Envie sua obra, defina o tom oficial e receba royalties via Pix toda vez que o
+                público cantar nos bares.
+              </p>
+              <a
+                href="/compositor"
+                className="retro-btn mt-3 inline-block cursor-pointer border-black bg-[#b829ff] px-3.5 py-2 text-[11px] font-black text-black uppercase hover:bg-[#cf6bff]"
+              >
+                [ ENVIAR MINHA MÚSICA &gt; ]
+              </a>
+            </footer>
           </>
         )}
       </div>
