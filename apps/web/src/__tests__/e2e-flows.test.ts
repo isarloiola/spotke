@@ -292,5 +292,11 @@ describe('Sprint 5 — Fluxos E2E Ponta a Ponta, Rate Limiting e Observabilidade
     const token = auth.createSessionToken(logged.id);
     expect(auth.verifySessionToken(token)).toBe(logged.id);
     expect(auth.verifySessionToken(`${token}adulterado`)).toBeNull();
+
+    const testUser = auth.login({
+      email: 'isar@spotke.com.br',
+      password: '123456',
+    });
+    expect(testUser.name).toBe('Isar');
   });
 });

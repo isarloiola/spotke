@@ -42,7 +42,7 @@ function applyCorsHeaders(headers: Headers, origin: string) {
   headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   headers.set(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Device-Token, If-None-Match',
+    'Content-Type, Authorization, X-Device-Token, X-Spotke-Operator, If-None-Match',
   );
   headers.set('Access-Control-Max-Age', '86400');
   headers.set('Vary', 'Origin');

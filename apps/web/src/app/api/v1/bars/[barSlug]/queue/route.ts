@@ -1,7 +1,7 @@
 import { cookies } from 'next/headers';
 import { enqueueTrackInputSchema } from '@spotke/shared';
 import { getUserAuthService, USER_SESSION_COOKIE_NAME } from '@/lib/auth-service';
-import { getBarOperationsService } from '@/lib/bar-service';
+import { DomainError, getBarOperationsService } from '@/lib/bar-service';
 import {
   createSignedGuestToken,
   GUEST_SESSION_COOKIE_NAME,
@@ -61,13 +61,23 @@ export async function POST(
 
     const body = (await request.json()) as Record<string, unknown>;
     const { cookieStore, user } = await resolveLoggedUser();
+    const isOperatorBypass = request.headers.get('x-spotke-operator') === '1';
+
+    if (!user && !isOperatorBypass) {
+      throw new DomainError(
+        'Crie sua conta ou faça login para pedir músicas.',
+        401,
+        'ACCOUNT_REQUIRED',
+      );
+    }
 
     const effectiveBody = {
       ...body,
-      singerName:
-        typeof body?.singerName === 'string' && body.singerName.trim()
+      singerName: user
+        ? user.name
+        : typeof body?.singerName === 'string' && body.singerName.trim()
           ? body.singerName
-          : (user?.name ?? ''),
+          : 'Balcão',
     };
     const input = enqueueTrackInputSchema.parse(effectiveBody);
 

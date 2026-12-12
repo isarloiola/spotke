@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { RetroArcadeBackdrop } from './RetroArcadeBackdrop';
 
 interface PublicUserView {
   id: string;
@@ -61,6 +62,17 @@ export interface MesaClientProps {
   initialTable?: string;
 }
 
+const INTRO_STORAGE_KEY = 'spotke_retro_intro_seen_v1';
+
+const LOGO_BLOCKS = [
+  '#00f0ff',
+  '#ffe600',
+  '#ff2a6d',
+  '#39ff14',
+  '#b829ff',
+  '#ff7a00',
+] as const;
+
 function formatDuration(ms: number): string {
   const sec = Math.floor(ms / 1000);
   const m = Math.floor(sec / 60);
@@ -69,10 +81,12 @@ function formatDuration(ms: number): string {
 }
 
 export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
+  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<PublicUserView | null>(null);
-  const [singerName, setSingerName] = useState('');
-  const [tableLabel, setTableLabel] = useState(initialTable);
+  const [introSeen, setIntroSeen] = useState(true);
+  const [introStep, setIntroStep] = useState<1 | 2>(1);
 
+  const [tableLabel, setTableLabel] = useState(initialTable);
   const [activeTab, setActiveTab] = useState<'songs' | 'queue'>('songs');
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyOriginals, setOnlyOriginals] = useState(false);
@@ -84,8 +98,12 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
   const [engagedPlatform, setEngagedPlatform] = useState<string | null>(null);
   const [submittingId, setSubmittingId] = useState<string | null>(null);
 
-  // Modal/Sheet de Login / Cadastro
-  const [authModalOpen, setAuthModalOpen] = useState(false);
+  // Interatividade Tetris / Luzes
+  const [burstCount, setBurstCount] = useState(0);
+  const [lightSpeedBoost, setLightSpeedBoost] = useState(false);
+  const boostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Login / Criar Conta obrigatório
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [authName, setAuthName] = useState('');
   const [authEmail, setAuthEmail] = useState('');
@@ -93,10 +111,16 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
-  // Sheet rápido quando convidado sem nome toca em "Cantar"
-  const [pendingTrack, setPendingTrack] = useState<CatalogItem | null>(null);
-
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const triggerArcadePulse = useCallback(() => {
+    setBurstCount((c) => c + 1);
+    setLightSpeedBoost(true);
+    if (boostTimerRef.current) clearTimeout(boostTimerRef.current);
+    boostTimerRef.current = setTimeout(() => {
+      setLightSpeedBoost(false);
+    }, 1500);
+  }, []);
 
   const fetchCatalog = useCallback(
     async (q: string, originals: boolean) => {
@@ -128,28 +152,28 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
       if (res.ok) {
         const data = (await res.json()) as { user: PublicUserView | null };
         setUser(data.user);
-        if (data.user) {
-          setSingerName(data.user.name);
-        }
       }
     } catch {
-      // Mantém uso como convidado se falhar
+      setUser(null);
+    } finally {
+      setAuthReady(true);
     }
   }, []);
 
   useEffect(() => {
     try {
-      const savedName = localStorage.getItem('spotke_guest_name');
-      if (savedName) setSingerName(savedName);
+      // Remove eventual nome antigo salvo sem conta
+      localStorage.removeItem('spotke_guest_name');
+      const seen = localStorage.getItem(INTRO_STORAGE_KEY) === '1';
+      setIntroSeen(seen);
     } catch {
-      // Ignora restrição de storage
+      setIntroSeen(false);
     }
     void fetchMe();
     void fetchQueue();
     void fetchCatalog('', false);
   }, [fetchMe, fetchCatalog, fetchQueue]);
 
-  // Busca com debounce suave
   useEffect(() => {
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     searchTimerRef.current = setTimeout(() => {
@@ -160,7 +184,6 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
     };
   }, [searchQuery, onlyOriginals, fetchCatalog]);
 
-  // Atualizações em tempo real via SSE
   useEffect(() => {
     const es = new EventSource(`/api/v1/bars/${encodeURIComponent(barSlug)}/stream`);
     es.addEventListener('queue.updated', () => {
@@ -182,19 +205,91 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
     };
   }, [barSlug, fetchQueue, fetchCatalog, searchQuery, onlyOriginals]);
 
-  const submitTrackRequest = async (track: CatalogItem, explicitName?: string) => {
-    const effectiveName = (explicitName ?? (user?.name || singerName)).trim();
-    if (!effectiveName) {
-      setPendingTrack(track);
-      return;
-    }
-
+  const completeIntro = () => {
     try {
-      localStorage.setItem('spotke_guest_name', effectiveName);
+      localStorage.setItem(INTRO_STORAGE_KEY, '1');
     } catch {
       // Ignora
     }
+    triggerArcadePulse();
+    setIntroSeen(true);
+  };
 
+  const performLogin = async (email: string, password: string) => {
+    setAuthError(null);
+    setAuthSubmitting(true);
+    try {
+      const res = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      const data = (await res.json()) as {
+        user?: PublicUserView;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.user) {
+        setAuthError(data.error?.message ?? 'E-mail ou senha incorretos.');
+        return;
+      }
+      setUser(data.user);
+      setAuthPassword('');
+      triggerArcadePulse();
+      await fetchQueue();
+    } catch {
+      setAuthError('Falha de conexão ao entrar.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (authMode === 'login') {
+      await performLogin(authEmail, authPassword);
+      return;
+    }
+
+    setAuthError(null);
+    setAuthSubmitting(true);
+    try {
+      const res = await fetch('/api/v1/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: authName.trim(),
+          email: authEmail.trim(),
+          password: authPassword,
+        }),
+      });
+      const data = (await res.json()) as {
+        user?: PublicUserView;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.user) {
+        setAuthError(data.error?.message ?? 'Não foi possível criar conta.');
+        return;
+      }
+      setUser(data.user);
+      setAuthPassword('');
+      triggerArcadePulse();
+      await fetchQueue();
+    } catch {
+      setAuthError('Falha de conexão ao criar conta.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/v1/auth/logout', { method: 'POST' });
+    setUser(null);
+    setFeedback(null);
+    await fetchQueue();
+  };
+
+  const handleRequestTrack = async (track: CatalogItem) => {
+    if (!user) return;
     setSubmittingId(track.trackId);
     setFeedback(null);
 
@@ -204,15 +299,21 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           trackId: track.trackId,
-          singerName: effectiveName,
+          singerName: user.name,
           tableLabel: tableLabel.trim() || undefined,
         }),
       });
 
       const body = (await res.json()) as {
         item?: QueueItemView;
-        error?: { message?: string };
+        error?: { message?: string; code?: string };
       };
+
+      if (res.status === 401) {
+        setUser(null);
+        setFeedback({ type: 'err', text: 'Sua sessão expirou. Entre novamente.' });
+        return;
+      }
 
       if (!res.ok) {
         setFeedback({
@@ -220,15 +321,15 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
           text: body.error?.message ?? 'Não foi possível pedir esta música.',
         });
       } else {
-        setPendingTrack(null);
+        triggerArcadePulse();
         setFeedback({
           type: 'ok',
           text:
             body.item?.status === 'playing'
-              ? `"${track.title}" já vai começar na TV!`
+              ? `"${track.title}" VAI COMEÇAR NA TV! PREPARE-SE!`
               : body.item?.status === 'pending_approval'
-                ? `"${track.title}" enviada para liberação do bar!`
-                : `"${track.title}" adicionada na fila!`,
+                ? `"${track.title}" ENVIADA PARA LIBERAÇÃO DO BAR.`
+                : `"${track.title}" ADICIONADA NA FILA!`,
         });
         await fetchQueue();
       }
@@ -239,59 +340,8 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
     }
   };
 
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthSubmitting(true);
-
-    try {
-      const endpoint = authMode === 'register' ? '/api/v1/auth/register' : '/api/v1/auth/login';
-      const payload =
-        authMode === 'register'
-          ? { name: authName.trim(), email: authEmail.trim(), password: authPassword }
-          : { email: authEmail.trim(), password: authPassword };
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      const data = (await res.json()) as {
-        user?: PublicUserView;
-        error?: { message?: string };
-      };
-
-      if (!res.ok || !data.user) {
-        setAuthError(data.error?.message ?? 'Não foi possível autenticar.');
-        return;
-      }
-
-      setUser(data.user);
-      setSingerName(data.user.name);
-      setAuthModalOpen(false);
-      setAuthPassword('');
-      await fetchQueue();
-
-      if (pendingTrack) {
-        const chosen = pendingTrack;
-        setPendingTrack(null);
-        await submitTrackRequest(chosen, data.user.name);
-      }
-    } catch {
-      setAuthError('Erro de conexão ao autenticar.');
-    } finally {
-      setAuthSubmitting(false);
-    }
-  };
-
-  const handleLogout = async () => {
-    await fetch('/api/v1/auth/logout', { method: 'POST' });
-    setUser(null);
-    await fetchQueue();
-  };
-
   const handleApplause = async () => {
+    triggerArcadePulse();
     try {
       await fetch(`/api/v1/bars/${encodeURIComponent(barSlug)}/applause`, {
         method: 'POST',
@@ -303,7 +353,7 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
       });
       setApplausePulse((c) => c + 1);
     } catch {
-      // Silencioso para não travar interação
+      // Não bloqueia animação local
     }
   };
 
@@ -339,459 +389,521 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
   const totalQueueCount = (queue?.queued.length ?? 0) + (queue?.nowPlaying ? 1 : 0);
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-md flex-col gap-4 px-4 py-5 pb-20">
-      {/* Cabeçalho simples com conta */}
-      <header className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[11px] font-bold tracking-widest text-amber-400 uppercase">
-            Spotkê Karaokê
-          </p>
-          <h1 className="truncate text-xl font-black text-white">
-            {queue?.bar.name ?? 'Carregando bar...'}
-          </h1>
-        </div>
+    <div className="relative min-h-screen bg-[#09090b] font-mono text-zinc-100">
+      <RetroArcadeBackdrop burstCount={burstCount} lightSpeedBoost={lightSpeedBoost} />
 
-        {user ? (
-          <div className="flex shrink-0 items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900 py-1 pr-2.5 pl-1.5">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-amber-500 text-xs font-black text-zinc-950">
-              {user.name.slice(0, 1).toUpperCase()}
-            </span>
-            <span className="max-w-24 truncate text-xs font-bold text-white">{user.name}</span>
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-white"
-            >
-              Sair
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              setAuthError(null);
-              setAuthModalOpen(true);
-            }}
-            className="shrink-0 cursor-pointer rounded-full border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-300 transition hover:bg-amber-500/25"
-          >
-            Entrar / Criar conta
-          </button>
-        )}
-      </header>
-
-      {/* Card No Palco Agora */}
-      <section className="rounded-2xl border border-amber-500/30 bg-gradient-to-br from-amber-500/15 via-zinc-900 to-zinc-950 p-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-widest text-amber-300 uppercase">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" />
-              No palco agora
-            </span>
-            {queue?.nowPlaying ? (
-              <>
-                <p className="mt-0.5 truncate text-base font-extrabold text-white">
-                  {queue.nowPlaying.trackTitle}
-                </p>
-                <p className="text-xs text-zinc-300">
-                  Cantando: <strong>{queue.nowPlaying.singerName}</strong>
-                  {queue.nowPlaying.tableLabel ? ` · ${queue.nowPlaying.tableLabel}` : ''}
-                </p>
-              </>
-            ) : (
-              <p className="mt-0.5 text-sm text-zinc-200">
-                Palco livre! Escolha uma música — ela começa sozinha na TV.
-              </p>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void handleApplause()}
-            className="shrink-0 cursor-pointer rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-black text-zinc-950 shadow transition active:scale-95"
-          >
-            👏 {applausePulse > 0 ? applausePulse : 'Aplaudir'}
-          </button>
-        </div>
-      </section>
-
-      {/* Card pós-música autoral */}
-      {featuredComposerItem && (
-        <section className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
-          <p className="text-[11px] font-bold tracking-wider text-emerald-300 uppercase">
-            Siga o compositor autoral
-          </p>
-          <p className="mt-0.5 text-xs text-zinc-200">
-            <strong>{featuredComposerItem.trackTitle}</strong> ·{' '}
-            {featuredComposerItem.artistDisplay} ({featuredComposerItem.composerHandle})
-          </p>
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            {featuredComposerItem.socialLinks.instagram && (
-              <button
-                type="button"
-                onClick={() =>
-                  void handleSocialClick(
-                    featuredComposerItem.trackId,
-                    'instagram',
-                    featuredComposerItem.socialLinks.instagram,
-                  )
-                }
-                className="cursor-pointer rounded-lg border border-emerald-400/40 bg-zinc-950/70 px-3 py-1.5 text-xs font-bold text-emerald-200"
-              >
-                Instagram
-              </button>
-            )}
-            {featuredComposerItem.socialLinks.spotify && (
-              <button
-                type="button"
-                onClick={() =>
-                  void handleSocialClick(
-                    featuredComposerItem.trackId,
-                    'spotify',
-                    featuredComposerItem.socialLinks.spotify,
-                  )
-                }
-                className="cursor-pointer rounded-lg border border-emerald-400/40 bg-zinc-950/70 px-3 py-1.5 text-xs font-bold text-emerald-200"
-              >
-                Spotify
-              </button>
-            )}
-            {featuredComposerItem.socialLinks.tiktok && (
-              <button
-                type="button"
-                onClick={() =>
-                  void handleSocialClick(
-                    featuredComposerItem.trackId,
-                    'tiktok',
-                    featuredComposerItem.socialLinks.tiktok,
-                  )
-                }
-                className="cursor-pointer rounded-lg border border-emerald-400/40 bg-zinc-950/70 px-3 py-1.5 text-xs font-bold text-emerald-200"
-              >
-                TikTok
-              </button>
-            )}
-          </div>
-          {engagedPlatform && (
-            <p className="mt-2 text-[11px] text-emerald-300">
-              Obrigado por apoiar o artista no {engagedPlatform}!
+      <div className="relative z-20 mx-auto flex min-h-screen max-w-md flex-col gap-4 px-4 py-6 pb-16">
+        {!authReady ? (
+          <div className="retro-box my-auto border-[#00f0ff] bg-[#111118] p-6 text-center">
+            <p className="animate-retro-blink text-sm font-black tracking-widest text-[#ffe600] uppercase">
+              CARREGANDO SISTEMA...
             </p>
-          )}
-        </section>
-      )}
-
-      {feedback && (
-        <div
-          className={`rounded-xl border px-4 py-3 text-sm font-semibold ${
-            feedback.type === 'ok'
-              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
-              : 'border-rose-500/40 bg-rose-500/15 text-rose-200'
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
-
-      {/* Navegação simples em 2 abas */}
-      <div className="grid grid-cols-2 gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-1">
-        <button
-          type="button"
-          onClick={() => setActiveTab('songs')}
-          className={`cursor-pointer rounded-xl py-2.5 text-xs font-extrabold transition ${
-            activeTab === 'songs'
-              ? 'bg-amber-500 text-zinc-950'
-              : 'text-zinc-300 hover:text-white'
-          }`}
-        >
-          Músicas
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('queue')}
-          className={`cursor-pointer rounded-xl py-2.5 text-xs font-extrabold transition ${
-            activeTab === 'queue'
-              ? 'bg-amber-500 text-zinc-950'
-              : 'text-zinc-300 hover:text-white'
-          }`}
-        >
-          Fila ({totalQueueCount})
-        </button>
-      </div>
-
-      {activeTab === 'songs' ? (
-        <section className="space-y-3">
-          {/* Busca e filtro */}
-          <div className="flex gap-2">
-            <input
-              type="search"
-              placeholder="Buscar música ou artista..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="flex-1 rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-sm text-white placeholder:text-zinc-500"
-            />
-            <button
-              type="button"
-              onClick={() => setOnlyOriginals((v) => !v)}
-              className={`cursor-pointer rounded-xl border px-3 py-2 text-xs font-bold transition ${
-                onlyOriginals
-                  ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                  : 'border-zinc-800 bg-zinc-900 text-zinc-300'
-              }`}
-            >
-              Autorais
-            </button>
           </div>
+        ) : !introSeen && !user ? (
+          /* INTRODUÇÃO DE PRIMEIRO ACESSO */
+          <section className="my-auto space-y-5">
+            {introStep === 1 ? (
+              <div className="retro-box border-[#00f0ff] bg-[#111118] p-6 text-center">
+                <div className="mb-4 flex justify-center gap-1.5">
+                  {LOGO_BLOCKS.map((color, idx) => (
+                    <span
+                      key={idx}
+                      className="h-5 w-5 border-2 border-black"
+                      style={{ backgroundColor: color }}
+                    />
+                  ))}
+                </div>
+                <p className="text-xs font-black tracking-[0.25em] text-[#00f0ff] uppercase">
+                  {queue?.bar.name ?? 'SPOTKÊ BAR'}
+                </p>
+                <h1 className="mt-2 text-5xl font-black tracking-tight text-[#ffe600]">SPOTKÊ</h1>
+                <p className="mt-2 text-xs font-bold tracking-widest text-zinc-300 uppercase">
+                  KARAOKÊ ARCADE // JUKEBOX AO VIVO
+                </p>
 
-          {/* Lista limpa de músicas */}
-          <div className="space-y-2">
-            {catalog.length === 0 ? (
-              <p className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 text-center text-sm text-zinc-400">
-                Nenhuma música encontrada.
-              </p>
-            ) : (
-              catalog.map((track) => (
-                <div
-                  key={track.trackId}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-800/90 bg-zinc-900/70 p-3.5"
+                <div className="my-6 grid grid-cols-4 gap-1 border-2 border-zinc-800 bg-black p-2">
+                  <div className="h-3 bg-[#00f0ff]" />
+                  <div className="h-3 bg-[#00f0ff]" />
+                  <div className="h-3 bg-[#ffe600]" />
+                  <div className="h-3 bg-zinc-900" />
+                  <div className="h-3 bg-zinc-900" />
+                  <div className="h-3 bg-[#ff2a6d]" />
+                  <div className="h-3 bg-[#ffe600]" />
+                  <div className="h-3 bg-[#39ff14]" />
+                  <div className="h-3 bg-[#b829ff]" />
+                  <div className="h-3 bg-[#ff2a6d]" />
+                  <div className="h-3 bg-[#ff2a6d]" />
+                  <div className="h-3 bg-[#39ff14]" />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerArcadePulse();
+                    setIntroStep(2);
+                  }}
+                  className="retro-btn animate-retro-blink w-full cursor-pointer border-black bg-[#ffe600] py-4 text-sm font-black tracking-widest text-black uppercase hover:bg-[#fff04d]"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p className="truncate text-sm font-extrabold text-white">{track.title}</p>
-                      {track.isOriginal && (
-                        <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 uppercase">
-                          Autoral
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 truncate text-xs text-zinc-400">
-                      {track.artistDisplay} · {formatDuration(track.durationMs)}
+                  [ APERTE START ]
+                </button>
+              </div>
+            ) : (
+              <div className="retro-box border-[#ffe600] bg-[#111118] p-6">
+                <p className="text-xs font-black tracking-widest text-[#00f0ff] uppercase">
+                  COMO FUNCIONA
+                </p>
+                <div className="mt-4 space-y-3">
+                  <div className="border-2 border-[#00f0ff] bg-black p-3">
+                    <p className="text-xs font-black text-[#00f0ff]">01 // CRIE SUA CONTA</p>
+                    <p className="mt-1 text-xs text-zinc-300">
+                      Seu nome fica salvo e aparece direto na tela da TV.
                     </p>
                   </div>
-
-                  <button
-                    type="button"
-                    disabled={submittingId === track.trackId}
-                    onClick={() => void submitTrackRequest(track)}
-                    className="shrink-0 cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-zinc-950 transition hover:bg-amber-400 active:scale-95 disabled:opacity-50"
-                  >
-                    {submittingId === track.trackId ? '...' : 'Cantar'}
-                  </button>
+                  <div className="border-2 border-[#ffe600] bg-black p-3">
+                    <p className="text-xs font-black text-[#ffe600]">02 // ESCOLHA A MÚSICA</p>
+                    <p className="mt-1 text-xs text-zinc-300">
+                      Busque no catálogo e aperte CANTAR com um toque.
+                    </p>
+                  </div>
+                  <div className="border-2 border-[#39ff14] bg-black p-3">
+                    <p className="text-xs font-black text-[#39ff14]">03 // SUBA AO PALCO</p>
+                    <p className="mt-1 text-xs text-zinc-300">
+                      A fila anda sozinha e a TV chama você com contagem de 8s.
+                    </p>
+                  </div>
                 </div>
-              ))
-            )}
-          </div>
-        </section>
-      ) : (
-        <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4">
-          <div className="flex items-center justify-between text-xs text-zinc-400">
-            <span>Seus pedidos ativos</span>
-            <span className="font-bold text-white">
-              {queue?.myActiveRequestsCount ?? 0}/{queue?.bar.maxActiveRequestsPerGuest ?? 2}
-            </span>
-          </div>
 
-          {!queue || (!queue.nowPlaying && queue.queued.length === 0) ? (
-            <p className="py-6 text-center text-sm text-zinc-500">
-              Fila vazia no momento. Escolha uma música na aba ao lado!
-            </p>
-          ) : (
-            <ol className="space-y-2">
-              {queue.nowPlaying && (
-                <li className="flex items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs">
-                  <div className="min-w-0">
-                    <span className="mr-2 font-black text-amber-400 uppercase">Agora</span>
-                    <span className="font-bold text-white">{queue.nowPlaying.trackTitle}</span>
-                    <span className="text-zinc-300"> — {queue.nowPlaying.singerName}</span>
-                  </div>
-                </li>
-              )}
-              {queue.queued.map((item, idx) => (
-                <li
-                  key={item.id}
-                  className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-3.5 py-2.5 text-xs"
+                <button
+                  type="button"
+                  onClick={completeIntro}
+                  className="retro-btn mt-5 w-full cursor-pointer border-black bg-[#39ff14] py-3.5 text-sm font-black tracking-widest text-black uppercase hover:bg-[#5eff3d]"
                 >
-                  <div className="min-w-0">
-                    <span className="mr-2 font-black text-amber-400">#{idx + 1}</span>
-                    <span className="font-bold text-white">{item.trackTitle}</span>
-                    <span className="text-zinc-400"> — {item.singerName}</span>
+                  [ IR PARA CONTA &gt; ]
+                </button>
+              </div>
+            )}
+          </section>
+        ) : !user ? (
+          /* PORTÃO OBRIGATÓRIO: ENTRAR OU CRIAR CONTA */
+          <section className="my-auto space-y-4">
+            <header className="retro-box border-[#00f0ff] bg-[#111118] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-black tracking-widest text-[#00f0ff] uppercase">
+                    ACESSO DO CANTOR
+                  </p>
+                  <h1 className="text-xl font-black text-[#ffe600]">
+                    {queue?.bar.name ?? 'SPOTKÊ BAR'}
+                  </h1>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIntroStep(1);
+                    setIntroSeen(false);
+                  }}
+                  className="retro-btn cursor-pointer border-zinc-700 bg-black px-2.5 py-1.5 text-[10px] font-bold text-zinc-300 uppercase hover:border-[#00f0ff]"
+                >
+                  REVER INTRO
+                </button>
+              </div>
+            </header>
+
+            <div className="retro-box border-[#ffe600] bg-[#111118] p-5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setAuthError(null);
+                  }}
+                  className={`retro-btn cursor-pointer py-2.5 text-xs font-black uppercase ${
+                    authMode === 'login'
+                      ? 'border-black bg-[#ffe600] text-black'
+                      : 'border-zinc-700 bg-black text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  [ ENTRAR ]
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('register');
+                    setAuthError(null);
+                  }}
+                  className={`retro-btn cursor-pointer py-2.5 text-xs font-black uppercase ${
+                    authMode === 'register'
+                      ? 'border-black bg-[#00f0ff] text-black'
+                      : 'border-zinc-700 bg-black text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  [ CRIAR CONTA ]
+                </button>
+              </div>
+
+              {authError && (
+                <div className="mt-4 border-2 border-[#ff2a6d] bg-black px-3 py-2 text-xs font-bold text-[#ff2a6d]">
+                  ERRO: {authError}
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handleAuthSubmit(e)} className="mt-4 space-y-3">
+                {authMode === 'register' && (
+                  <input
+                    type="text"
+                    required
+                    placeholder="SEU NOME *"
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                    className="w-full border-2 border-zinc-700 bg-black px-3.5 py-3 text-sm font-bold text-white placeholder:text-zinc-500 focus:border-[#00f0ff] focus:outline-none"
+                  />
+                )}
+                <input
+                  type="email"
+                  required
+                  placeholder="E-MAIL *"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  className="w-full border-2 border-zinc-700 bg-black px-3.5 py-3 text-sm font-bold text-white placeholder:text-zinc-500 focus:border-[#00f0ff] focus:outline-none"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={authMode === 'register' ? 6 : 1}
+                  placeholder={authMode === 'register' ? 'SENHA (MÍN. 6) *' : 'SENHA *'}
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  className="w-full border-2 border-zinc-700 bg-black px-3.5 py-3 text-sm font-bold text-white placeholder:text-zinc-500 focus:border-[#00f0ff] focus:outline-none"
+                />
+
+                <button
+                  type="submit"
+                  disabled={authSubmitting}
+                  className="retro-btn w-full cursor-pointer border-black bg-[#39ff14] py-3.5 text-sm font-black tracking-wider text-black uppercase hover:bg-[#61ff47] disabled:opacity-50"
+                >
+                  {authSubmitting
+                    ? 'CARREGANDO...'
+                    : authMode === 'register'
+                      ? '[ CRIAR CONTA E ENTRAR ]'
+                      : '[ ENTRAR ]'}
+                </button>
+              </form>
+
+              <div className="mt-5 border-t-2 border-zinc-800 pt-4">
+                <button
+                  type="button"
+                  disabled={authSubmitting}
+                  onClick={() => void performLogin('isar@spotke.com.br', '123456')}
+                  className="retro-btn w-full cursor-pointer border-[#00f0ff] bg-black py-2.5 text-xs font-black tracking-wider text-[#00f0ff] uppercase hover:bg-[#00f0ff] hover:text-black disabled:opacity-50"
+                >
+                  [ CONTA TESTE: ISAR ]
+                </button>
+                <p className="mt-2 text-center text-[11px] text-zinc-500">
+                  TESTE: isar@spotke.com.br // SENHA: 123456
+                </p>
+              </div>
+            </div>
+          </section>
+        ) : (
+          /* APP PRINCIPAL PÓS-LOGIN */
+          <>
+            {/* Cabeçalho Arcade */}
+            <header className="retro-box flex items-center justify-between gap-2 border-[#00f0ff] bg-[#111118] px-3.5 py-3">
+              <div className="min-w-0">
+                <p className="text-[10px] font-black tracking-widest text-[#00f0ff] uppercase">
+                  P1 // {user.name}
+                </p>
+                <h1 className="truncate text-base font-black text-[#ffe600]">
+                  {queue?.bar.name ?? 'SPOTKÊ BAR'}
+                </h1>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={triggerArcadePulse}
+                  className="retro-btn cursor-pointer border-[#b829ff] bg-black px-2.5 py-1.5 text-[11px] font-black text-[#b829ff] uppercase hover:bg-[#b829ff] hover:text-black"
+                >
+                  [ +BLOCO ]
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="retro-btn cursor-pointer border-zinc-700 bg-black px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 uppercase hover:border-[#ff2a6d] hover:text-[#ff2a6d]"
+                >
+                  SAIR
+                </button>
+              </div>
+            </header>
+
+            {/* Monitor NO PALCO AGORA */}
+            <section className="retro-box border-[#ffe600] bg-[#111118] p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-block h-2.5 w-2.5 bg-[#39ff14]" />
+                    <span className="text-[11px] font-black tracking-widest text-[#39ff14] uppercase">
+                      NO PALCO AGORA
+                    </span>
                   </div>
-                  {item.tableLabel && (
-                    <span className="shrink-0 text-zinc-500">{item.tableLabel}</span>
+                  {queue?.nowPlaying ? (
+                    <>
+                      <p className="mt-1 truncate text-base font-black text-white">
+                        {queue.nowPlaying.trackTitle}
+                      </p>
+                      <p className="text-xs font-bold text-[#00f0ff]">
+                        CANTOR: {queue.nowPlaying.singerName}
+                        {queue.nowPlaying.tableLabel ? ` [${queue.nowPlaying.tableLabel}]` : ''}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="mt-1 text-xs font-bold text-zinc-300">
+                      PALCO LIVRE // ESCOLHA UMA MÚSICA ABAIXO
+                    </p>
                   )}
-                </li>
-              ))}
-            </ol>
-          )}
-        </section>
-      )}
+                </div>
 
-      {/* Mini sheet rápido caso convidado sem nome toque em Cantar */}
-      {pendingTrack && (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/75 p-4 backdrop-blur-xs sm:items-center">
-          <div className="w-full max-w-md space-y-4 rounded-3xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl">
-            <div>
-              <p className="text-[11px] font-bold text-amber-400 uppercase">Quem vai cantar?</p>
-              <h2 className="mt-0.5 text-lg font-black text-white">{pendingTrack.title}</h2>
-              <p className="text-xs text-zinc-400">{pendingTrack.artistDisplay}</p>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => void handleApplause()}
+                  className="retro-btn shrink-0 cursor-pointer border-black bg-[#ff2a6d] px-3.5 py-2.5 text-xs font-black text-white uppercase hover:bg-[#ff4d84]"
+                >
+                  APLAUDIR {applausePulse > 0 ? `(${applausePulse})` : ''}
+                </button>
+              </div>
+            </section>
 
-            <div className="grid grid-cols-3 gap-2">
-              <input
-                type="text"
-                autoFocus
-                placeholder="Seu nome *"
-                value={singerName}
-                onChange={(e) => setSingerName(e.target.value)}
-                className="col-span-2 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500"
-              />
-              <input
-                type="text"
-                placeholder="Mesa"
-                value={tableLabel}
-                onChange={(e) => setTableLabel(e.target.value)}
-                className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-sm text-white placeholder:text-zinc-500"
-              />
-            </div>
+            {/* Compositor Autoral */}
+            {featuredComposerItem && (
+              <section className="retro-box border-[#39ff14] bg-[#111118] p-3.5">
+                <p className="text-[10px] font-black tracking-widest text-[#39ff14] uppercase">
+                  [ ARTISTA AUTORAL ]
+                </p>
+                <p className="mt-1 text-xs text-zinc-200">
+                  <strong>{featuredComposerItem.trackTitle}</strong> //{' '}
+                  {featuredComposerItem.artistDisplay} ({featuredComposerItem.composerHandle})
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {featuredComposerItem.socialLinks.instagram && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleSocialClick(
+                          featuredComposerItem.trackId,
+                          'instagram',
+                          featuredComposerItem.socialLinks.instagram,
+                        )
+                      }
+                      className="retro-btn cursor-pointer border-[#39ff14] bg-black px-3 py-1.5 text-[11px] font-black text-[#39ff14] uppercase"
+                    >
+                      [ INSTAGRAM ]
+                    </button>
+                  )}
+                  {featuredComposerItem.socialLinks.spotify && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleSocialClick(
+                          featuredComposerItem.trackId,
+                          'spotify',
+                          featuredComposerItem.socialLinks.spotify,
+                        )
+                      }
+                      className="retro-btn cursor-pointer border-[#39ff14] bg-black px-3 py-1.5 text-[11px] font-black text-[#39ff14] uppercase"
+                    >
+                      [ SPOTIFY ]
+                    </button>
+                  )}
+                  {featuredComposerItem.socialLinks.tiktok && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleSocialClick(
+                          featuredComposerItem.trackId,
+                          'tiktok',
+                          featuredComposerItem.socialLinks.tiktok,
+                        )
+                      }
+                      className="retro-btn cursor-pointer border-[#39ff14] bg-black px-3 py-1.5 text-[11px] font-black text-[#39ff14] uppercase"
+                    >
+                      [ TIKTOK ]
+                    </button>
+                  )}
+                </div>
+                {engagedPlatform && (
+                  <p className="mt-2 text-[10px] font-bold text-[#39ff14] uppercase">
+                    CLIQUE REGISTRADO NO {engagedPlatform}.
+                  </p>
+                )}
+              </section>
+            )}
 
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                disabled={!singerName.trim() || submittingId === pendingTrack.trackId}
-                onClick={() => void submitTrackRequest(pendingTrack, singerName)}
-                className="w-full cursor-pointer rounded-xl bg-amber-500 py-3 text-sm font-black text-zinc-950 disabled:opacity-40"
-              >
-                Confirmar e Cantar Agora
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthError(null);
-                  setAuthModalOpen(true);
-                }}
-                className="w-full cursor-pointer rounded-xl border border-zinc-800 bg-zinc-900 py-2.5 text-xs font-bold text-amber-300"
-              >
-                Prefiro entrar ou criar minha conta
-              </button>
-              <button
-                type="button"
-                onClick={() => setPendingTrack(null)}
-                className="w-full cursor-pointer py-2 text-xs text-zinc-400"
-              >
-                Cancelar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal de Login / Criar Conta */}
-      {authModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-4 backdrop-blur-xs sm:items-center">
-          <div className="w-full max-w-md space-y-4 rounded-3xl border border-zinc-800 bg-zinc-950 p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-black text-white">
-                {authMode === 'login' ? 'Entrar na sua conta' : 'Criar conta Spotkê'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(false)}
-                className="cursor-pointer rounded-lg px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-900 hover:text-white"
-              >
-                Fechar
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 rounded-xl border border-zinc-800 bg-zinc-900 p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('login');
-                  setAuthError(null);
-                }}
-                className={`cursor-pointer rounded-lg py-2 text-xs font-extrabold ${
-                  authMode === 'login' ? 'bg-amber-500 text-zinc-950' : 'text-zinc-300'
+            {feedback && (
+              <div
+                className={`retro-box px-4 py-3 text-xs font-black uppercase ${
+                  feedback.type === 'ok'
+                    ? 'border-[#39ff14] bg-black text-[#39ff14]'
+                    : 'border-[#ff2a6d] bg-black text-[#ff2a6d]'
                 }`}
               >
-                Entrar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('register');
-                  setAuthError(null);
-                }}
-                className={`cursor-pointer rounded-lg py-2 text-xs font-extrabold ${
-                  authMode === 'register' ? 'bg-amber-500 text-zinc-950' : 'text-zinc-300'
-                }`}
-              >
-                Criar conta
-              </button>
-            </div>
-
-            {authError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-200">
-                {authError}
+                {feedback.text}
               </div>
             )}
 
-            <form onSubmit={(e) => void handleAuthSubmit(e)} className="space-y-3">
-              {authMode === 'register' && (
-                <input
-                  type="text"
-                  required
-                  placeholder="Seu nome *"
-                  value={authName}
-                  onChange={(e) => setAuthName(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500"
-                />
-              )}
-              <input
-                type="email"
-                required
-                placeholder="Seu e-mail *"
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500"
-              />
-              <input
-                type="password"
-                required
-                minLength={authMode === 'register' ? 6 : 1}
-                placeholder={authMode === 'register' ? 'Senha (mín. 6 caracteres) *' : 'Sua senha *'}
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500"
-              />
-
+            {/* Abas Quadradas */}
+            <div className="grid grid-cols-2 gap-2">
               <button
-                type="submit"
-                disabled={authSubmitting}
-                className="w-full cursor-pointer rounded-xl bg-amber-500 py-3 text-sm font-black text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+                type="button"
+                onClick={() => setActiveTab('songs')}
+                className={`retro-btn cursor-pointer py-3 text-xs font-black uppercase ${
+                  activeTab === 'songs'
+                    ? 'border-black bg-[#ffe600] text-black'
+                    : 'border-zinc-700 bg-[#111118] text-zinc-300 hover:border-[#ffe600]'
+                }`}
               >
-                {authSubmitting
-                  ? 'Aguarde...'
-                  : authMode === 'register'
-                    ? 'Criar conta e continuar'
-                    : 'Entrar'}
+                [ MÚSICAS ]
               </button>
-            </form>
+              <button
+                type="button"
+                onClick={() => setActiveTab('queue')}
+                className={`retro-btn cursor-pointer py-3 text-xs font-black uppercase ${
+                  activeTab === 'queue'
+                    ? 'border-black bg-[#00f0ff] text-black'
+                    : 'border-zinc-700 bg-[#111118] text-zinc-300 hover:border-[#00f0ff]'
+                }`}
+              >
+                [ FILA ({totalQueueCount}) ]
+              </button>
+            </div>
 
-            {authMode === 'login' && (
-              <p className="text-center text-[11px] text-zinc-500">
-                Conta demo: <code className="text-zinc-300">demo@spotke.com.br</code> · senha{' '}
-                <code className="text-zinc-300">123456</code>
-              </p>
+            {activeTab === 'songs' ? (
+              <section className="space-y-3">
+                {/* Busca + Mesa + Filtro */}
+                <div className="grid grid-cols-12 gap-2">
+                  <input
+                    type="search"
+                    placeholder="BUSCAR MÚSICA OU ARTISTA..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="col-span-8 border-2 border-zinc-700 bg-[#111118] px-3 py-2.5 text-xs font-bold text-white placeholder:text-zinc-500 focus:border-[#00f0ff] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="MESA"
+                    value={tableLabel}
+                    onChange={(e) => setTableLabel(e.target.value)}
+                    className="col-span-4 border-2 border-zinc-700 bg-[#111118] px-3 py-2.5 text-xs font-bold text-white placeholder:text-zinc-500 focus:border-[#ffe600] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-zinc-400 uppercase">
+                    CATÁLOGO ({catalog.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOnlyOriginals((v) => !v)}
+                    className={`retro-btn cursor-pointer px-3 py-1.5 text-[11px] font-black uppercase ${
+                      onlyOriginals
+                        ? 'border-black bg-[#39ff14] text-black'
+                        : 'border-zinc-700 bg-[#111118] text-zinc-300'
+                    }`}
+                  >
+                    {onlyOriginals ? '[ * AUTORAIS ]' : '[ AUTORAIS ]'}
+                  </button>
+                </div>
+
+                {/* Lista Retrô de Músicas */}
+                <div className="space-y-2.5">
+                  {catalog.length === 0 ? (
+                    <div className="retro-box border-zinc-700 bg-[#111118] p-5 text-center text-xs font-bold text-zinc-400 uppercase">
+                      NENHUMA MÚSICA ENCONTRADA.
+                    </div>
+                  ) : (
+                    catalog.map((track) => (
+                      <div
+                        key={track.trackId}
+                        className="retro-box flex items-center justify-between gap-3 border-zinc-700 bg-[#111118] p-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <p className="truncate text-sm font-black text-white">{track.title}</p>
+                            {track.isOriginal && (
+                              <span className="shrink-0 border border-[#ffe600] bg-black px-1.5 py-0.5 text-[9px] font-black text-[#ffe600] uppercase">
+                                AUTORAL
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 truncate text-[11px] text-zinc-400">
+                            {track.artistDisplay} // {formatDuration(track.durationMs)}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={submittingId === track.trackId}
+                          onClick={() => void handleRequestTrack(track)}
+                          className="retro-btn shrink-0 cursor-pointer border-black bg-[#00f0ff] px-3.5 py-2 text-xs font-black text-black uppercase hover:bg-[#5ef6ff] disabled:opacity-50"
+                        >
+                          {submittingId === track.trackId ? '...' : 'CANTAR'}
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            ) : (
+              <section className="retro-box space-y-3 border-[#00f0ff] bg-[#111118] p-4">
+                <div className="flex items-center justify-between border-b-2 border-zinc-800 pb-2 text-xs font-bold uppercase">
+                  <span className="text-zinc-400">SEUS PEDIDOS ATIVOS</span>
+                  <span className="text-[#ffe600]">
+                    {queue?.myActiveRequestsCount ?? 0}/{queue?.bar.maxActiveRequestsPerGuest ?? 2}
+                  </span>
+                </div>
+
+                {!queue || (!queue.nowPlaying && queue.queued.length === 0) ? (
+                  <p className="py-6 text-center text-xs font-bold text-zinc-500 uppercase">
+                    FILA VAZIA // ESCOLHA NA ABA MÚSICAS
+                  </p>
+                ) : (
+                  <ol className="space-y-2">
+                    {queue.nowPlaying && (
+                      <li className="flex items-center justify-between border-2 border-[#39ff14] bg-black px-3 py-2.5 text-xs">
+                        <div className="min-w-0">
+                          <span className="mr-2 font-black text-[#39ff14] uppercase">AGORA</span>
+                          <span className="font-black text-white">
+                            {queue.nowPlaying.trackTitle}
+                          </span>
+                          <span className="text-zinc-400"> // {queue.nowPlaying.singerName}</span>
+                        </div>
+                      </li>
+                    )}
+                    {queue.queued.map((item, idx) => (
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between border-2 border-zinc-800 bg-black px-3 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="mr-2 font-black text-[#ffe600]">
+                            #{String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="font-bold text-white">{item.trackTitle}</span>
+                          <span className="text-zinc-400"> // {item.singerName}</span>
+                        </div>
+                        {item.tableLabel && (
+                          <span className="shrink-0 text-[10px] font-bold text-[#00f0ff] uppercase">
+                            {item.tableLabel}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </section>
             )}
-
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(false)}
-              className="w-full cursor-pointer py-1 text-center text-xs text-zinc-400 hover:text-zinc-200"
-            >
-              Continuar sem conta
-            </button>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -33,6 +33,7 @@ export interface TvStageProps {
   engineState: KaraokeEngineState;
   applauseCount: number;
   applauseBursts: ApplauseBurstVisual[];
+  introCountdownSec: number;
   storiesCountdownSec: number;
   onUnlockStage: () => void;
   onToggleFullscreen: () => void;
@@ -69,6 +70,7 @@ export const TvStage = memo(function TvStage({
   engineState,
   applauseCount,
   applauseBursts,
+  introCountdownSec,
   storiesCountdownSec,
   onUnlockStage,
   onToggleFullscreen,
@@ -254,22 +256,49 @@ export const TvStage = memo(function TvStage({
           </>
         ) : stageMode === 'intro' && currentItem && currentTrack ? (
           <div className="flex flex-1 flex-col items-center justify-center text-center">
-            <span className="animate-soft-breathe rounded-full border border-amber-400/40 bg-amber-500/20 px-5 py-1.5 text-sm font-black tracking-widest text-amber-300 uppercase">
-              Subindo ao palco agora
+            <span className="animate-soft-breathe border-2 border-amber-400 bg-amber-500 px-6 py-2 text-sm font-black tracking-widest text-zinc-950 uppercase shadow-lg sm:text-base">
+              CHEGOU A SUA VEZ! SUBA AO PALCO!
             </span>
-            <h2 className="mt-6 text-5xl font-black tracking-tight text-white drop-shadow-xl sm:text-7xl">
+
+            <h2 className="mt-6 text-6xl font-black tracking-tight text-white drop-shadow-xl sm:text-8xl">
               {currentItem.singerName}
             </h2>
             {currentItem.tableLabel && (
-              <p className="mt-2 text-xl font-bold text-amber-300">{currentItem.tableLabel}</p>
+              <p className="mt-2 text-2xl font-extrabold tracking-wide text-amber-300 uppercase">
+                {currentItem.tableLabel}
+              </p>
             )}
-            <div className="mt-8 rounded-3xl border border-white/15 bg-black/45 px-10 py-6 backdrop-blur-md">
+
+            <div className="mt-7 border border-white/20 bg-black/55 px-10 py-6 backdrop-blur-md">
               <p className="text-3xl font-extrabold text-white sm:text-4xl">{currentTrack.title}</p>
               <p className="mt-1 text-lg text-zinc-300">{currentTrack.artistDisplay}</p>
             </div>
-            <p className="mt-6 text-sm font-semibold tracking-wider text-zinc-400 uppercase">
-              Solte a voz — começando automaticamente...
-            </p>
+
+            <div className="mt-8 flex flex-col items-center gap-3">
+              <div className="flex items-center gap-4">
+                <span className="flex h-20 w-20 items-center justify-center border-2 border-amber-400 bg-zinc-950/90 text-5xl font-black text-amber-400 shadow-2xl">
+                  {introCountdownSec}
+                </span>
+                <div className="text-left">
+                  <p className="text-xs font-bold tracking-widest text-amber-300 uppercase">
+                    Pegue o microfone!
+                  </p>
+                  <p className="text-xl font-extrabold text-white">
+                    {introCountdownSec > 0
+                      ? `Começando em ${introCountdownSec}s...`
+                      : 'Começando agora!'}
+                  </p>
+                </div>
+              </div>
+              <div className="h-2 w-80 overflow-hidden bg-white/15">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-1000 ease-linear"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, ((8 - introCountdownSec) / 8) * 100))}%`,
+                  }}
+                />
+              </div>
+            </div>
           </div>
         ) : stageMode === 'stories' && lastFinishedTrack ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-6 text-center">
@@ -304,12 +333,12 @@ export const TvStage = memo(function TvStage({
               <div className="h-14 w-px bg-white/15" />
               <div className="text-left">
                 <p className="text-xs font-bold tracking-wider text-zinc-400 uppercase">
-                  {nextItem ? 'Próxima música em' : 'Voltando para promoções em'}
+                  {currentItem ? 'A seguir no palco em' : 'Voltando para promoções em'}
                 </p>
                 <p className="mt-1 text-4xl font-black text-white">{storiesCountdownSec}s</p>
-                {nextItem && (
-                  <p className="mt-1 text-sm text-amber-300">
-                    {nextItem.item.singerName} — {nextItem.track?.title ?? 'Na sequência'}
+                {currentItem && (
+                  <p className="mt-1 text-base font-bold text-amber-300">
+                    {currentItem.singerName} — {currentTrack?.title ?? 'Próxima música'}
                   </p>
                 )}
               </div>

@@ -59,7 +59,8 @@ const INITIAL_ENGINE_STATE: KaraokeEngineState = {
 
 const APPLAUSE_EMOJIS = ['👏', '🔥', '⭐', '🎤'] as const;
 const STORIES_AUTO_SECONDS = 6;
-const INTRO_ANNOUNCEMENT_MS = 2_400;
+const INTRO_AUTO_SECONDS = 8;
+const INTRO_ANNOUNCEMENT_MS = INTRO_AUTO_SECONDS * 1_000;
 
 export function App() {
   const [loading, setLoading] = useState(true);
@@ -82,6 +83,7 @@ export function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [operatorOpen, setOperatorOpen] = useState(false);
   const [stageMode, setStageMode] = useState<StageMode>('intermission');
+  const [introCountdownSec, setIntroCountdownSec] = useState(INTRO_AUTO_SECONDS);
   const [storiesCountdownSec, setStoriesCountdownSec] = useState(STORIES_AUTO_SECONDS);
 
   const [engineState, setEngineState] = useState<KaraokeEngineState>(INITIAL_ENGINE_STATE);
@@ -539,6 +541,15 @@ export function App() {
     return () => clearInterval(timer);
   }, [promotions.length]);
 
+  // Contagem regressiva visível na tela durante a chamada do cantor (8s)
+  useEffect(() => {
+    if (stageMode !== 'intro') return;
+    const timer = setInterval(() => {
+      setIntroCountdownSec((prev) => Math.max(0, prev - 1));
+    }, 1_000);
+    return () => clearInterval(timer);
+  }, [stageMode]);
+
   // Contagem regressiva automática no modo Stories (6s -> avança sozinho)
   useEffect(() => {
     if (stageMode !== 'stories') return;
@@ -613,6 +624,7 @@ export function App() {
 
     let cancelled = false;
     autoStartingItemIdRef.current = itemToStart.id;
+    setIntroCountdownSec(INTRO_AUTO_SECONDS);
     setStageMode('intro');
 
     void (async () => {
@@ -727,7 +739,10 @@ export function App() {
             `${apiBaseUrl.replace(/\/+$/, '')}/api/v1/bars/${encodeURIComponent(barSlug)}/queue`,
             {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Spotke-Operator': '1',
+              },
               body: JSON.stringify({
                 trackId,
                 singerName,
@@ -829,6 +844,7 @@ export function App() {
         engineState={engineState}
         applauseCount={applauseCount}
         applauseBursts={applauseBursts}
+        introCountdownSec={introCountdownSec}
         storiesCountdownSec={storiesCountdownSec}
         onUnlockStage={() => void handleUnlockStage()}
         onToggleFullscreen={() => void handleToggleFullscreen()}

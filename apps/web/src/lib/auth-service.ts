@@ -73,10 +73,10 @@ export class UserAuthService {
   }
 
   private seedDemoUser(): void {
-    const email = 'demo@spotke.com.br';
+    const email = 'isar@spotke.com.br';
     const user: UserAccountRecord = {
       id: '77777777-7777-4777-8777-777777777701',
-      name: 'Visitante Demo',
+      name: 'Isar',
       email,
       passwordHash: hashPassword('123456'),
       createdAt: new Date().toISOString(),
