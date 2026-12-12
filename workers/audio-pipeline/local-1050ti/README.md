@@ -67,3 +67,23 @@ segment size para 128 no script — fica um pouco mais lento, mas cabe.
 - Referência de qualidade/tempo: a música de teste "Tudo Sobre Você /
   Morada" (8min27) foi separada com este mesmo modelo em CPU em 15min24;
   na 1050 Ti deve cair bastante.
+
+## Para o Antigravity continuar daqui
+
+Ao abrir este repositório no PC do Isar, leia primeiro a seção 5 do
+`AGENTS.md` da raiz. Resumo do que não pode mudar sem testar:
+
+1. Não atualize `torch`, `onnxruntime-gpu` nem `audio-separator` para
+   versões mais novas: a linha CUDA 12.1 fixada acima é a última que
+   enxerga a GTX 1050 Ti (Pascal).
+2. Antes de qualquer lote, rode `audio-separator --env_info`, confirme
+   `CUDAExecutionProvider available` e separe 1 música curta conferindo
+   no log que foi GPU, não CPU.
+3. Lote é com `.\processar.ps1` (MDX-Net Inst HQ 3, segment 256,
+   batch 1). Faltou VRAM: segment 128. Nada de BS-RoFormer em lote nos
+   4 GB.
+4. Nunca commite `entrada/`, `saida/`, `.venv/` ou arquivos de modelo.
+5. Depois que a separação estiver validada na GPU, a próxima entrega é
+   a letra sincronizada (Whisper medium/small ou WhisperX sobre o vocal
+   separado) gerando `lyrics.json`, e a normalização dos stems para
+   -14 LUFS.
