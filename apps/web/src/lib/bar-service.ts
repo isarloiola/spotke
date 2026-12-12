@@ -260,6 +260,13 @@ export class BarOperationsService {
     return bar;
   }
 
+  /**
+   * Publica ou atualiza uma faixa aprovada no Portal do Compositor para o catálogo dos bares.
+   */
+  upsertPublishedTrack(track: SearchableTrack): void {
+    this.tracks.set(track.trackId, track);
+  }
+
   async searchCatalog(barSlug: string, query: CatalogSearchQuery) {
     const bar = this.getBarBySlug(barSlug);
     const result = await this.searchProvider.search({

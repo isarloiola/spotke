@@ -1,0 +1,435 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  lyricsDocumentSchema,
+  publishTrackInputSchema,
+  TARGET_LOUDNESS_LUFS,
+  TARGET_TRUE_PEAK_DBTP,
+  type AudioJobStatus,
+  type AudioJobType,
+  type AudioPipelineWebhookPayload,
+  type CreateTrackInput,
+  type LyricsDocument,
+  type PublishTrackInput,
+  type TrackSplitInput,
+  type TrackStatus,
+} from '@spotke/shared';
+import { DomainError, getBarOperationsService } from './bar-service';
+import {
+  buildSimulatedLyricsDocument,
+  dispatchAudioPipelineJob,
+} from './job-queue';
+import { createR2PresignedPutUrl } from './r2-storage';
+
+export interface ComposerAudioJobRecord {
+  id: string;
+  trackId: string;
+  jobType: AudioJobType;
+  status: AudioJobStatus;
+  fingerprintProvider?: string;
+  fingerprintMatch?: Record<string, unknown>;
+  errorMessage?: string;
+  createdAt: string;
+  finishedAt?: string;
+}
+
+export interface TrackContractRecord {
+  id: string;
+  trackId: string;
+  signerProfileId: string;
+  contractVersion: string;
+  contractSha256: string;
+  ecadAssociationDeclared: boolean;
+  oneStopConfirmed: boolean;
+  signedIp: string;
+  signedAt: string;
+}
+
+export interface ComposerTrackRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  artistDisplay: string;
+  composerHandle: string;
+  genre: string;
+  isOriginal: boolean;
+  rawLyricsText: string;
+  hasSeparateInstrumental: boolean;
+  status: TrackStatus;
+  durationMs: number | null;
+  lufsIntegrated: number | null;
+  truePeakDbtp: number | null;
+  rawAudioKey: string | null;
+  instrumentalKey: string | null;
+  vocalsKey: string | null;
+  lyricsKey: string | null;
+  lyrics: LyricsDocument | null;
+  splits: TrackSplitInput[];
+  contract: TrackContractRecord | null;
+  jobs: ComposerAudioJobRecord[];
+  catalogVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const DIGITAL_CONTRACT_VERSION = 'spotke-licenciamento-v1.0';
+
+export function buildDigitalContractText(params: {
+  title: string;
+  artistDisplay: string;
+  ecadAffiliated: boolean;
+}): string {
+  return [
+    `TERMO DE LICENCIAMENTO DE OBRA, FONOGRAMA E SINCRONIZAÇÃO — ${DIGITAL_CONTRACT_VERSION}`,
+    `Obra/Fonograma: "${params.title}" — ${params.artistDisplay}`,
+    '1. O Titular declara deter 100% dos direitos patrimoniais ou autorização expressa dos coautores (one-stop) para uso da obra musical, fonograma e sincronização da letra (Lei nº 9.610/98).',
+    '2. Autoriza a reprodução pública interativa em estabelecimentos assinantes do Spotkê (Player do Bar e Web App da Mesa) e a geração de vídeo promocional vertical.',
+    `3. Declaração de gestão coletiva (ECAD): ${
+      params.ecadAffiliated
+        ? 'Titular declara vínculo ativo com associação de gestão coletiva (UBC/Abramus/etc.).'
+        : 'Titular declara gestão individual direta, sem vínculo associativo com entidades integrantes do ECAD.'
+    }`,
+    '4. A remuneração ocorre proporcionalmente sobre o Pool de Receita mensal de cada bar assinante conforme os splits cadastrados (10.000 bps = 100,00%), sujeita à carência antifraude de 45 a 60 dias.',
+  ].join('\n');
+}
+
+export function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+export class ComposerPortalService {
+  private readonly tracks = new Map<string, ComposerTrackRecord>();
+
+  constructor() {
+    this.seedDemoTrack();
+  }
+
+  private seedDemoTrack(): void {
+    const demoTrackId = '55555555-5555-4555-8555-555555555505';
+    const rawLyrics = [
+      'Luz da varanda clareou o meu violao',
+      'Essa moda nova vai tocar no coracao',
+      'Refrao: Canta mais alto que a mesa pediu bis',
+      'Hoje o compositor tambem e feliz',
+    ].join('\n');
+
+    const nowIso = new Date().toISOString();
+    this.tracks.set(demoTrackId, {
+      id: demoTrackId,
+      ownerId: 'composer-demo-1',
+      title: 'Moda da Varanda (Em Revisão)',
+      artistDisplay: 'João da Viola',
+      composerHandle: '@joaodaviola',
+      genre: 'Sertanejo / Modão',
+      isOriginal: true,
+      rawLyricsText: rawLyrics,
+      hasSeparateInstrumental: false,
+      status: 'ready_for_review',
+      durationMs: 180_000,
+      lufsIntegrated: TARGET_LOUDNESS_LUFS,
+      truePeakDbtp: TARGET_TRUE_PEAK_DBTP,
+      rawAudioKey: `raw/composer-demo-1/${demoTrackId}/moda-da-varanda.wav`,
+      instrumentalKey: `tracks/${demoTrackId}/instrumental.m4a`,
+      vocalsKey: `tracks/${demoTrackId}/vocals.m4a`,
+      lyricsKey: `tracks/${demoTrackId}/lyrics.json`,
+      lyrics: buildSimulatedLyricsDocument(demoTrackId, rawLyrics, 180_000),
+      splits: [
+        {
+          recipientProfileId: '11111111-1111-4111-8111-111111111111',
+          shareBps: 10_000,
+        },
+      ],
+      contract: null,
+      jobs: [
+        {
+          id: 'job-seed-1',
+          trackId: demoTrackId,
+          jobType: 'stem_and_align',
+          status: 'succeeded',
+          fingerprintProvider: 'acrcloud',
+          createdAt: nowIso,
+          finishedAt: nowIso,
+        },
+      ],
+      catalogVersion: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  }
+
+  listTracks(ownerId?: string): ComposerTrackRecord[] {
+    const all = Array.from(this.tracks.values());
+    const filtered = ownerId ? all.filter((t) => t.ownerId === ownerId) : all;
+    return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  getTrackById(trackId: string): ComposerTrackRecord {
+    const track = this.tracks.get(trackId);
+    if (!track) {
+      throw new DomainError('Música não encontrada.', 404, 'TRACK_NOT_FOUND');
+    }
+    return track;
+  }
+
+  createTrackDraft(
+    ownerId: string,
+    input: CreateTrackInput,
+    composerHandle = '@compositor',
+  ) {
+    const trackId = randomUUID();
+    const safeName = input.uploadFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const rawAudioKey = `raw/${ownerId}/${trackId}/${safeName}`;
+    const presigned = createR2PresignedPutUrl({
+      objectKey: rawAudioKey,
+      contentType: input.uploadContentType,
+    });
+
+    const nowIso = new Date().toISOString();
+    const record: ComposerTrackRecord = {
+      id: trackId,
+      ownerId,
+      title: input.title,
+      artistDisplay: input.artistDisplay,
+      composerHandle,
+      genre: input.genre,
+      isOriginal: input.isOriginal,
+      rawLyricsText: input.rawLyricsText,
+      hasSeparateInstrumental: input.hasSeparateInstrumental,
+      status: 'draft',
+      durationMs: null,
+      lufsIntegrated: null,
+      truePeakDbtp: null,
+      rawAudioKey,
+      instrumentalKey: null,
+      vocalsKey: null,
+      lyricsKey: null,
+      lyrics: null,
+      splits: [],
+      contract: null,
+      jobs: [],
+      catalogVersion: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.tracks.set(trackId, record);
+
+    return {
+      track: record,
+      upload: presigned,
+    };
+  }
+
+  async startTrackProcessing(
+    trackId: string,
+    options?: { simulateCommercialBlock?: boolean },
+  ): Promise<{ track: ComposerTrackRecord; job: ComposerAudioJobRecord; target: string }> {
+    const track = this.getTrackById(trackId);
+    if (!track.rawAudioKey) {
+      throw new DomainError('Áudio bruto não informado.', 400, 'RAW_AUDIO_MISSING');
+    }
+
+    const nowIso = new Date().toISOString();
+    const job: ComposerAudioJobRecord = {
+      id: randomUUID(),
+      trackId: track.id,
+      jobType: 'stem_and_align',
+      status: 'queued',
+      createdAt: nowIso,
+    };
+
+    track.status = 'processing';
+    track.jobs.unshift(job);
+    track.updatedAt = nowIso;
+
+    const dispatch = await dispatchAudioPipelineJob({
+      jobId: job.id,
+      trackId: track.id,
+      rawAudioKey: track.rawAudioKey,
+      rawLyricsText: track.rawLyricsText,
+      hasSeparateInstrumental: track.hasSeparateInstrumental,
+    });
+
+    if (dispatch.target === 'local-simulator') {
+      if (options?.simulateCommercialBlock) {
+        this.handlePipelineWebhook({
+          jobId: job.id,
+          trackId: track.id,
+          jobType: 'stem_and_align',
+          status: 'succeeded',
+          blockedCopyright: true,
+          fingerprintProvider: 'acrcloud',
+          fingerprintMatch: {
+            confidence: 0.94,
+            matchedTitle: 'Fonograma Comercial Detectado',
+            matchedArtist: 'Gravadora Terceira',
+          },
+        });
+      } else {
+        const durationMs = 165_000;
+        this.handlePipelineWebhook({
+          jobId: job.id,
+          trackId: track.id,
+          jobType: 'stem_and_align',
+          status: 'succeeded',
+          blockedCopyright: false,
+          fingerprintProvider: 'acrcloud',
+          durationMs,
+          lufsIntegrated: TARGET_LOUDNESS_LUFS,
+          truePeakDbtp: TARGET_TRUE_PEAK_DBTP,
+          instrumentalKey: `tracks/${track.id}/instrumental.m4a`,
+          vocalsKey: `tracks/${track.id}/vocals.m4a`,
+          lyricsKey: `tracks/${track.id}/lyrics.json`,
+        });
+      }
+    }
+
+    return {
+      track: this.getTrackById(track.id),
+      job,
+      target: dispatch.target,
+    };
+  }
+
+  handlePipelineWebhook(payload: AudioPipelineWebhookPayload): ComposerTrackRecord {
+    const track = this.getTrackById(payload.trackId);
+    const nowIso = new Date().toISOString();
+
+    let job = track.jobs.find((j) => j.id === payload.jobId);
+    if (!job) {
+      job = {
+        id: payload.jobId,
+        trackId: track.id,
+        jobType: payload.jobType,
+        status: payload.status,
+        createdAt: nowIso,
+      };
+      track.jobs.unshift(job);
+    }
+
+    job.status = payload.status;
+    job.finishedAt = nowIso;
+    job.fingerprintProvider = payload.fingerprintProvider;
+    job.fingerprintMatch = payload.fingerprintMatch;
+    job.errorMessage = payload.errorMessage;
+
+    if (payload.status === 'failed') {
+      track.status = 'draft';
+      track.updatedAt = nowIso;
+      return track;
+    }
+
+    if (payload.blockedCopyright) {
+      track.status = 'blocked_copyright';
+      track.updatedAt = nowIso;
+      return track;
+    }
+
+    const durationMs = payload.durationMs ?? track.durationMs ?? 180_000;
+    track.durationMs = durationMs;
+    track.lufsIntegrated = payload.lufsIntegrated ?? TARGET_LOUDNESS_LUFS;
+    track.truePeakDbtp = payload.truePeakDbtp ?? TARGET_TRUE_PEAK_DBTP;
+    track.instrumentalKey = payload.instrumentalKey ?? track.instrumentalKey;
+    track.vocalsKey = payload.vocalsKey ?? track.vocalsKey;
+    track.lyricsKey = payload.lyricsKey ?? track.lyricsKey;
+    track.lyrics =
+      track.lyrics ?? buildSimulatedLyricsDocument(track.id, track.rawLyricsText, durationMs);
+    track.status = 'ready_for_review';
+    track.updatedAt = nowIso;
+
+    return track;
+  }
+
+  updateTrackLyrics(trackId: string, lyrics: LyricsDocument): ComposerTrackRecord {
+    const track = this.getTrackById(trackId);
+    if (track.status === 'blocked_copyright') {
+      throw new DomainError(
+        'Faixa bloqueada por direitos autorais não pode ser editada.',
+        403,
+        'TRACK_BLOCKED_COPYRIGHT',
+      );
+    }
+
+    const validated = lyricsDocumentSchema.parse({
+      ...lyrics,
+      trackId: track.id,
+    });
+    track.lyrics = validated;
+    track.durationMs = validated.durationMs;
+    track.updatedAt = new Date().toISOString();
+    return track;
+  }
+
+  publishTrack(
+    trackId: string,
+    signerProfileId: string,
+    signedIp: string,
+    input: PublishTrackInput,
+  ): ComposerTrackRecord {
+    const track = this.getTrackById(trackId);
+    if (track.status === 'blocked_copyright') {
+      throw new DomainError(
+        'Não é possível publicar uma música bloqueada por copyright.',
+        403,
+        'TRACK_BLOCKED_COPYRIGHT',
+      );
+    }
+    if (!track.lyrics || !track.durationMs) {
+      throw new DomainError(
+        'Conclua o processamento e a revisão da letra antes de publicar.',
+        409,
+        'TRACK_NOT_READY',
+      );
+    }
+
+    const validated = publishTrackInputSchema.parse(input);
+
+    const nowIso = new Date().toISOString();
+    const contract: TrackContractRecord = {
+      id: randomUUID(),
+      trackId: track.id,
+      signerProfileId,
+      contractVersion: validated.contractVersion,
+      contractSha256: validated.contractSha256,
+      ecadAssociationDeclared: validated.ecadAssociationDeclared,
+      oneStopConfirmed: validated.oneStopConfirmed,
+      signedIp,
+      signedAt: nowIso,
+    };
+
+    track.splits = validated.splits;
+    track.contract = contract;
+    track.status = 'published';
+    track.catalogVersion += 1;
+    track.updatedAt = nowIso;
+
+    // Disponibiliza imediatamente no catálogo pesquisável dos bares (ex.: /m/bar-piloto).
+    const barService = getBarOperationsService();
+    barService.upsertPublishedTrack({
+      trackId: track.id,
+      title: track.title,
+      artistDisplay: track.artistDisplay,
+      composerHandle: track.composerHandle,
+      genre: track.genre,
+      isOriginal: track.isOriginal,
+      durationMs: track.durationMs,
+      catalogVersion: track.catalogVersion,
+      lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
+      socialLinks: {
+        instagram: `https://instagram.com/${track.composerHandle.replace(/^@/, '')}`,
+      },
+    });
+
+    return track;
+  }
+}
+
+const globalForComposer = globalThis as unknown as {
+  __spotkeComposerService?: ComposerPortalService;
+};
+
+export function getComposerPortalService(): ComposerPortalService {
+  if (!globalForComposer.__spotkeComposerService) {
+    globalForComposer.__spotkeComposerService = new ComposerPortalService();
+  }
+  return globalForComposer.__spotkeComposerService;
+}

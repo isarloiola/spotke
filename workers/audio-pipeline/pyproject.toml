@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spotke-audio-pipeline"
+version = "0.1.0"
+description = "Worker Python GPU do Spotke para separacao de stems, normalizacao -14 LUFS, fingerprinting e alinhamento forcado PT-BR."
+requires-python = ">=3.11"
+dependencies = [
+  "boto3>=1.35.0",
+  "httpx>=0.28.0",
+]
+
+[project.optional-dependencies]
+gpu = [
+  "demucs>=4.0.1",
+  "whisperx>=3.3.0",
+  "torch>=2.4.0",
+  "torchaudio>=2.4.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

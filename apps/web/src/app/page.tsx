@@ -17,7 +17,7 @@ export default function HomePage() {
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-3">
         <Link
           href="/m/bar-piloto?table=Mesa%2004"
           className="group rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 transition hover:border-amber-500"
@@ -47,6 +47,22 @@ export default function HomePage() {
           <p className="mt-2 text-sm text-zinc-400">
             Modere a fila em tempo real, pareie dispositivos da TV por código e gerencie banners
             promocionais.
+          </p>
+        </Link>
+
+        <Link
+          href="/compositor"
+          className="group rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 transition hover:border-sky-500"
+        >
+          <p className="text-xs font-bold tracking-widest text-sky-400 uppercase">
+            Compositores &amp; Artistas
+          </p>
+          <h2 className="mt-2 text-2xl font-extrabold text-white group-hover:text-sky-300">
+            Portal do Compositor →
+          </h2>
+          <p className="mt-2 text-sm text-zinc-400">
+            Upload de músicas, revisão rápida da letra sincronizada, splits de coautores e contrato
+            digital.
           </p>
         </Link>
       </div>
