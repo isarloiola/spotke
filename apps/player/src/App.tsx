@@ -114,6 +114,13 @@ export function App() {
 
   const currentItem = queue[0] ?? null;
   const currentTrack = currentItem ? (catalogMap.get(currentItem.trackId) ?? null) : null;
+  const currentItemId = currentItem?.id ?? null;
+  const currentTrackReady = Boolean(currentTrack);
+  const isStoriesMode = stageMode === 'stories';
+
+  const currentItemRef = useRef<LocalQueueItem | null>(null);
+  currentItemRef.current = currentItem;
+
   const nextItem = useMemo(() => {
     const item = queue[1];
     if (!item) return null;
@@ -581,37 +588,43 @@ export function App() {
 
   // Reprodução 100% automática: detecta música na cabeça da fila e inicia sozinho
   useEffect(() => {
-    if (loading || !audioUnlocked || stageMode === 'stories') return;
-    if (!currentItem) {
-      if (stageMode !== 'intermission') {
+    if (loading || !audioUnlocked || isStoriesMode) return;
+    if (!currentItemId) {
+      if (stageModeRef.current !== 'intermission') {
         setStageMode('intermission');
       }
       return;
     }
+    if (!currentTrackReady) {
+      return;
+    }
+
+    const engineStatus = engineRef.current?.getState().status;
     if (
-      loadedItemIdRef.current === currentItem.id ||
-      autoStartingItemIdRef.current === currentItem.id
+      autoStartingItemIdRef.current === currentItemId ||
+      (loadedItemIdRef.current === currentItemId &&
+        (engineStatus === 'playing' || engineStatus === 'paused'))
     ) {
       return;
     }
 
+    const itemToStart = currentItemRef.current;
+    if (!itemToStart) return;
+
     let cancelled = false;
-    autoStartingItemIdRef.current = currentItem.id;
+    autoStartingItemIdRef.current = itemToStart.id;
     setStageMode('intro');
 
     void (async () => {
       try {
         const [loaded] = await Promise.all([
-          loadCurrentItemIfNeeded(currentItem),
+          loadCurrentItemIfNeeded(itemToStart),
           new Promise<void>((resolve) => {
             setTimeout(resolve, INTRO_ANNOUNCEMENT_MS);
           }),
         ]);
 
-        if (cancelled || !loaded || queueRef.current[0]?.id !== currentItem.id) {
-          if (autoStartingItemIdRef.current === currentItem.id) {
-            autoStartingItemIdRef.current = null;
-          }
+        if (cancelled || !loaded || queueRef.current[0]?.id !== itemToStart.id) {
           return;
         }
 
@@ -621,12 +634,14 @@ export function App() {
         await engineRef.current?.play();
 
         if (apiBaseUrl) {
-          void notifyQueueItemAction(apiBaseUrl, currentItem.id, 'start_playing').catch(
+          void notifyQueueItemAction(apiBaseUrl, itemToStart.id, 'start_playing').catch(
             () => undefined,
           );
         }
       } catch {
-        if (autoStartingItemIdRef.current === currentItem.id) {
+        // Permite nova tentativa caso haja erro transitório
+      } finally {
+        if (autoStartingItemIdRef.current === itemToStart.id) {
           autoStartingItemIdRef.current = null;
         }
       }
@@ -635,7 +650,15 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [loading, audioUnlocked, stageMode, currentItem, apiBaseUrl, loadCurrentItemIfNeeded]);
+  }, [
+    loading,
+    audioUnlocked,
+    isStoriesMode,
+    currentItemId,
+    currentTrackReady,
+    apiBaseUrl,
+    loadCurrentItemIfNeeded,
+  ]);
 
   const handleUnlockStage = useCallback(async () => {
     try {
