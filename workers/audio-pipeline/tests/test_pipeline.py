@@ -15,9 +15,19 @@ from spotke_pipeline.loudness import (
     build_loudnorm_measure_cmd,
     compute_shared_stem_gain_db,
 )
-from spotke_pipeline.pipeline import AudioPipelineRunner, StorageBackend, TrackProcessingJob
+from spotke_pipeline.pipeline import (
+    AudioPipelineRunner,
+    StorageBackend,
+    TrackProcessingJob,
+    VerticalKitJob,
+)
 from spotke_pipeline.security import sign_webhook_payload, verify_webhook_signature
 from spotke_pipeline.stems import SeparatedStems
+from spotke_pipeline.vertical_kit import (
+    build_ass_karaoke_script,
+    build_vertical_video_ffmpeg_cmd,
+    select_chorus_window,
+)
 
 
 class FakeStorage(StorageBackend):
@@ -199,6 +209,62 @@ class AudioPipelineTests(unittest.TestCase):
         self.assertTrue(result["blockedCopyright"])
         self.assertEqual(result["fingerprintProvider"], "acrcloud")
         self.assertNotIn("tracks/track-2/lyrics.json", storage.files)
+
+    def test_vertical_kit_9x16_generation_and_ass_tags(self) -> None:
+        lyrics_doc = align_lyrics_to_words(
+            "Intro no boteco\nRefrao: Canta comigo ate o sol nascer",
+            track_id="track-kit-1",
+            duration_ms=40_000,
+        )
+        clip_start, clip_end = select_chorus_window(lyrics_doc, max_duration_ms=30_000)
+        self.assertGreaterEqual(clip_end, clip_start + 1_000)
+
+        ass_script = build_ass_karaoke_script(
+            lyrics_doc,
+            title="Moda do Bar",
+            artist_display="Joao da Viola",
+            composer_handle="@joaodaviola",
+            clip_start_ms=clip_start,
+            clip_end_ms=clip_end,
+        )
+        self.assertIn("PlayResX: 1080", ass_script)
+        self.assertIn("PlayResY: 1920", ass_script)
+        self.assertIn("{\\kf", ass_script)
+
+        cmd = build_vertical_video_ffmpeg_cmd(
+            Path("inst.m4a"),
+            Path("karaoke.ass"),
+            Path("out.mp4"),
+            clip_start_ms=clip_start,
+            clip_end_ms=clip_end,
+        )
+        self.assertIn("color=c=#09090b:s=1080x1920:r=30", " ".join(cmd))
+
+        storage = FakeStorage()
+        storage.files["tracks/track-kit-1/instrumental.m4a"] = b"inst-m4a"
+        storage.files["tracks/track-kit-1/lyrics.json"] = json.dumps(lyrics_doc).encode()
+        webhooks: list[tuple[dict, dict]] = []
+
+        runner = AudioPipelineRunner(
+            settings=PipelineSettings(webhook_secret="segredo-kit"),
+            storage=storage,
+            send_webhook_fn=lambda p, h: webhooks.append((p, h)),
+        )
+        res = runner.process_vertical_kit_job(
+            VerticalKitJob(
+                job_id="job-kit-1",
+                track_id="track-kit-1",
+                title="Moda do Bar",
+                artist_display="Joao da Viola",
+                composer_handle="@joaodaviola",
+                instrumental_key="tracks/track-kit-1/instrumental.m4a",
+                lyrics_key="tracks/track-kit-1/lyrics.json",
+            )
+        )
+        self.assertEqual(res["jobType"], "vertical_video")
+        self.assertEqual(res["verticalVideoKey"], "tracks/track-kit-1/kit_vertical_9x16.mp4")
+        self.assertIn("tracks/track-kit-1/kit_vertical_9x16.mp4", storage.files)
+        self.assertEqual(len(webhooks), 1)
 
 
 if __name__ == "__main__":

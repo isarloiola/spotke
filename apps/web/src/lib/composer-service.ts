@@ -62,6 +62,8 @@ export interface ComposerTrackRecord {
   instrumentalKey: string | null;
   vocalsKey: string | null;
   lyricsKey: string | null;
+  verticalVideoKey: string | null;
+  verticalVideoStatus: 'idle' | 'queued' | 'ready';
   lyrics: LyricsDocument | null;
   splits: TrackSplitInput[];
   contract: TrackContractRecord | null;
@@ -131,6 +133,8 @@ export class ComposerPortalService {
       instrumentalKey: `tracks/${demoTrackId}/instrumental.m4a`,
       vocalsKey: `tracks/${demoTrackId}/vocals.m4a`,
       lyricsKey: `tracks/${demoTrackId}/lyrics.json`,
+      verticalVideoKey: null,
+      verticalVideoStatus: 'idle',
       lyrics: buildSimulatedLyricsDocument(demoTrackId, rawLyrics, 180_000),
       splits: [
         {
@@ -202,6 +206,8 @@ export class ComposerPortalService {
       instrumentalKey: null,
       vocalsKey: null,
       lyricsKey: null,
+      verticalVideoKey: null,
+      verticalVideoStatus: 'idle',
       lyrics: null,
       splits: [],
       contract: null,
@@ -313,7 +319,19 @@ export class ComposerPortalService {
     job.errorMessage = payload.errorMessage;
 
     if (payload.status === 'failed') {
-      track.status = 'draft';
+      if (payload.jobType === 'vertical_video') {
+        track.verticalVideoStatus = 'idle';
+      } else {
+        track.status = 'draft';
+      }
+      track.updatedAt = nowIso;
+      return track;
+    }
+
+    if (payload.jobType === 'vertical_video') {
+      track.verticalVideoKey =
+        payload.verticalVideoKey ?? `tracks/${track.id}/kit_vertical_9x16.mp4`;
+      track.verticalVideoStatus = 'ready';
       track.updatedAt = nowIso;
       return track;
     }
@@ -420,6 +438,52 @@ export class ComposerPortalService {
     });
 
     return track;
+  }
+
+  /**
+   * Solicita geracao do Kit Video Karaoke Vertical 9:16 (Reels/TikTok) para uma musica publicada.
+   */
+  requestVerticalKit(trackId: string): {
+    track: ComposerTrackRecord;
+    job: ComposerAudioJobRecord;
+  } {
+    const track = this.getTrackById(trackId);
+    if (track.status !== 'published' || !track.lyrics || !track.instrumentalKey) {
+      throw new DomainError(
+        'Publique a música antes de gerar o Kit Vídeo Karaokê 9:16.',
+        409,
+        'TRACK_NOT_PUBLISHED',
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const job: ComposerAudioJobRecord = {
+      id: randomUUID(),
+      trackId: track.id,
+      jobType: 'vertical_video',
+      status: 'queued',
+      createdAt: nowIso,
+    };
+    track.jobs.unshift(job);
+    track.verticalVideoStatus = 'queued';
+    track.updatedAt = nowIso;
+
+    // Em ambiente local sem worker GPU remoto, finaliza o kit em modo simulado.
+    if (!process.env.AUDIO_PIPELINE_URL) {
+      this.handlePipelineWebhook({
+        jobId: job.id,
+        trackId: track.id,
+        jobType: 'vertical_video',
+        status: 'succeeded',
+        blockedCopyright: false,
+        verticalVideoKey: `tracks/${track.id}/kit_vertical_9x16.mp4`,
+      });
+    }
+
+    return {
+      track: this.getTrackById(track.id),
+      job,
+    };
   }
 }
 

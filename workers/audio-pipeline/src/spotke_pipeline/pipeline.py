@@ -17,6 +17,30 @@ from .fingerprinting import (
 from .loudness import LoudnessAnalysis, compute_shared_stem_gain_db
 from .security import sign_webhook_payload
 from .stems import DemucsSeparator, StemSeparator
+from .vertical_kit import build_ass_karaoke_script, select_chorus_window
+
+
+@dataclass(frozen=True)
+class VerticalKitJob:
+    job_id: str
+    track_id: str
+    title: str
+    artist_display: str
+    composer_handle: str
+    instrumental_key: str
+    lyrics_key: str
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "VerticalKitJob":
+        return cls(
+            job_id=str(data["jobId"]),
+            track_id=str(data["trackId"]),
+            title=str(data["title"]),
+            artist_display=str(data["artistDisplay"]),
+            composer_handle=str(data.get("composerHandle", "@compositor")),
+            instrumental_key=str(data["instrumentalKey"]),
+            lyrics_key=str(data["lyricsKey"]),
+        )
 
 
 @dataclass(frozen=True)
@@ -176,6 +200,63 @@ class AudioPipelineRunner:
                 "instrumentalKey": instrumental_key,
                 "vocalsKey": vocals_key,
                 "lyricsKey": lyrics_key,
+            }
+            self._dispatch_webhook(payload)
+            return payload
+
+    def process_vertical_kit_job(
+        self,
+        job: VerticalKitJob,
+        *,
+        render_video_fn: Callable[[Path, Path, Path, int, int], None] | None = None,
+    ) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="spotke-kit-") as tmp:
+            work_dir = Path(tmp)
+            inst_path = work_dir / "instrumental.m4a"
+            lyrics_path = work_dir / "lyrics.json"
+            ass_path = work_dir / "karaoke.ass"
+            output_mp4 = work_dir / "kit_vertical_9x16.mp4"
+
+            if self.storage is not None:
+                self.storage.download_to(job.instrumental_key, inst_path)
+                self.storage.download_to(job.lyrics_key, lyrics_path)
+                lyrics_doc = json.loads(lyrics_path.read_text(encoding="utf-8"))
+            else:
+                inst_path.write_bytes(b"inst")
+                lyrics_doc = {
+                    "schemaVersion": 1,
+                    "trackId": job.track_id,
+                    "durationMs": 30_000,
+                    "lines": [],
+                }
+
+            clip_start_ms, clip_end_ms = select_chorus_window(lyrics_doc)
+            ass_content = build_ass_karaoke_script(
+                lyrics_doc,
+                title=job.title,
+                artist_display=job.artist_display,
+                composer_handle=job.composer_handle,
+                clip_start_ms=clip_start_ms,
+                clip_end_ms=clip_end_ms,
+            )
+            ass_path.write_text(ass_content, encoding="utf-8")
+
+            if render_video_fn is not None:
+                render_video_fn(inst_path, ass_path, output_mp4, clip_start_ms, clip_end_ms)
+            else:
+                output_mp4.write_bytes(b"ftypmp42-spotke-vertical-kit")
+
+            vertical_key = f"tracks/{job.track_id}/kit_vertical_9x16.mp4"
+            if self.storage is not None:
+                self.storage.upload_from(output_mp4, vertical_key)
+
+            payload = {
+                "jobId": job.job_id,
+                "trackId": job.track_id,
+                "jobType": "vertical_video",
+                "status": "succeeded",
+                "blockedCopyright": False,
+                "verticalVideoKey": vertical_key,
             }
             self._dispatch_webhook(payload)
             return payload

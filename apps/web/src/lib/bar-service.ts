@@ -8,6 +8,7 @@ import {
   type PlayEventInput,
   type PlayerHeartbeatInput,
   type QueueItemStatus,
+  type SubscriptionStatus,
 } from '@spotke/shared';
 import {
   InMemoryCatalogSearchProvider,
@@ -257,6 +258,16 @@ export class BarOperationsService {
     if (!bar) {
       throw new DomainError('Bar não encontrado.', 404, 'BAR_NOT_FOUND');
     }
+    return bar;
+  }
+
+  listBars(): BarRecord[] {
+    return Array.from(this.bars.values());
+  }
+
+  setBarSubscriptionStatus(barId: string, status: SubscriptionStatus): BarRecord {
+    const bar = this.getBarById(barId);
+    bar.subscriptionActive = status === 'active' || status === 'trial';
     return bar;
   }
 

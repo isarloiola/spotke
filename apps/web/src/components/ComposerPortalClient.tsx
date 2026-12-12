@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BPS_SCALE, type LyricsDocument } from '@spotke/shared';
 import { KaraokeLyricsView } from '@spotke/ui';
@@ -28,6 +29,8 @@ interface ComposerTrackView {
   durationMs: number | null;
   lufsIntegrated: number | null;
   truePeakDbtp: number | null;
+  verticalVideoKey: string | null;
+  verticalVideoStatus: 'idle' | 'queued' | 'ready';
   lyrics: LyricsDocument | null;
   contract: TrackContractView | null;
   jobs: TrackJobView[];
@@ -336,6 +339,26 @@ export function ComposerPortalClient() {
     }
   };
 
+  const handleGenerateVerticalKit = async (trackId: string) => {
+    setFeedback(null);
+    const res = await fetch(`/api/v1/tracks/${trackId}/vertical-kit`, {
+      method: 'POST',
+    });
+    const data = (await res.json()) as { error?: { message?: string } };
+    if (!res.ok) {
+      setFeedback({
+        type: 'err',
+        text: data.error?.message ?? 'Erro ao gerar Kit Vídeo Karaokê 9:16.',
+      });
+      return;
+    }
+    await loadTracks();
+    setFeedback({
+      type: 'ok',
+      text: 'Kit Vídeo Karaokê Vertical 9:16 (1080×1920, -14 LUFS) gerado para Reels e TikTok!',
+    });
+  };
+
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-6 py-8">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-5">
@@ -357,6 +380,12 @@ export function ComposerPortalClient() {
           >
             + Nova Música
           </button>
+          <Link
+            href="/compositor/royalties"
+            className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
+          >
+            Meus Royalties &amp; Pix →
+          </Link>
           <a
             href="/m/bar-piloto"
             target="_blank"
@@ -738,6 +767,31 @@ export function ComposerPortalClient() {
                       ? 'Registrando contrato e publicando...'
                       : 'Assinar Contrato e Publicar nos Bares'}
                   </button>
+
+                  {selectedTrack.status === 'published' && (
+                    <div className="mt-4 space-y-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-4 text-xs">
+                      <p className="font-bold text-sky-300 uppercase">
+                        Kit Vídeo Karaokê Vertical 9:16 (Reels / TikTok)
+                      </p>
+                      <p className="text-zinc-300">
+                        Gera automaticamente MP4 1080×1920 do refrão com instrumental -14 LUFS e
+                        letra sincronizada para seus fãs cantarem em dueto.
+                      </p>
+                      {selectedTrack.verticalVideoStatus === 'ready' ? (
+                        <p className="font-bold text-emerald-300">
+                          Pronto! Arquivo gerado: <code>{selectedTrack.verticalVideoKey}</code>
+                        </p>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleGenerateVerticalKit(selectedTrack.id)}
+                          className="cursor-pointer rounded-lg bg-sky-500 px-4 py-2 font-extrabold text-zinc-950 hover:bg-sky-400"
+                        >
+                          Gerar Kit Vídeo Karaokê 9:16
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
             </form>
