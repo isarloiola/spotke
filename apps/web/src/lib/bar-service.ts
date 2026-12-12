@@ -1,0 +1,741 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import {
+  DEFAULT_MAX_ACTIVE_REQUESTS_PER_GUEST,
+  getMinimumValidPlayMs,
+  type CatalogSearchQuery,
+  type EngagementPlatform,
+  type EnqueueTrackInput,
+  type PlayEventInput,
+  type PlayerHeartbeatInput,
+  type QueueItemStatus,
+} from '@spotke/shared';
+import {
+  InMemoryCatalogSearchProvider,
+  type SearchableTrack,
+} from './catalog-search';
+import {
+  ApplauseAggregator,
+  BarRealtimeBroadcaster,
+} from './realtime-broadcast';
+
+export interface BarRecord {
+  id: string;
+  slug: string;
+  name: string;
+  city: string;
+  state: string;
+  subscriptionActive: boolean;
+  moderationMode: boolean;
+  maxActiveRequestsPerGuest: number;
+}
+
+export interface BarDeviceRecord {
+  id: string;
+  barId: string;
+  name: string;
+  deviceTokenHash: string;
+  appVersion: string | null;
+  cachedTracksCount: number;
+  lastHeartbeatAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface PendingPairingRecord {
+  pairingCode: string;
+  expiresAtMs: number;
+  confirmedBarId: string | null;
+  deviceId: string | null;
+  issuedToken: string | null;
+}
+
+export interface PromotionRecord {
+  id: string;
+  barId: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  displaySeconds: number;
+  isActive: boolean;
+}
+
+export interface QueueItemRecord {
+  id: string;
+  barId: string;
+  trackId: string;
+  trackTitle: string;
+  artistDisplay: string;
+  composerHandle: string;
+  isOriginal: boolean;
+  socialLinks: SearchableTrack['socialLinks'];
+  guestSessionId: string;
+  singerName: string;
+  tableLabel?: string;
+  pitchSemitones: number;
+  status: QueueItemStatus;
+  position: number;
+  createdAt: string;
+}
+
+export interface RecordedPlayEvent {
+  clientEventId: string;
+  barId: string;
+  deviceId: string;
+  trackId: string;
+  playedMs: number;
+  isValidForRoyalty: boolean;
+  invalidationReason: string | null;
+  createdAt: string;
+}
+
+export interface EngagementEventRecord {
+  id: string;
+  barId: string;
+  trackId: string;
+  targetPlatform: EngagementPlatform;
+  guestSessionId: string;
+  createdAt: string;
+}
+
+export type QueueAction =
+  | 'approve'
+  | 'start_playing'
+  | 'complete'
+  | 'skip'
+  | 'cancel'
+  | 'move_up';
+
+export function hashDeviceToken(rawToken: string): string {
+  return createHash('sha256').update(rawToken).digest('hex');
+}
+
+function generatePairingCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = randomBytes(6);
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += alphabet[(bytes[i] ?? 0) % alphabet.length];
+  }
+  return code;
+}
+
+export class DomainError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: number,
+    public readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
+export class BarOperationsService {
+  readonly broadcaster = new BarRealtimeBroadcaster();
+  readonly applauseAggregator = new ApplauseAggregator(this.broadcaster, 1000);
+
+  private readonly bars = new Map<string, BarRecord>();
+  private readonly tracks = new Map<string, SearchableTrack>();
+  private readonly devices = new Map<string, BarDeviceRecord>();
+  private readonly pairings = new Map<string, PendingPairingRecord>();
+  private readonly promotions = new Map<string, PromotionRecord>();
+  private readonly queue: QueueItemRecord[] = [];
+  private readonly playEvents = new Map<string, RecordedPlayEvent>();
+  private readonly engagementEvents: EngagementEventRecord[] = [];
+  private readonly searchProvider: InMemoryCatalogSearchProvider;
+
+  constructor() {
+    this.searchProvider = new InMemoryCatalogSearchProvider(() => Array.from(this.tracks.values()));
+    this.seedDefaults();
+  }
+
+  private seedDefaults(): void {
+    const pilotBarId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+    this.bars.set(pilotBarId, {
+      id: pilotBarId,
+      slug: 'bar-piloto',
+      name: 'Bar Piloto Spotkê',
+      city: 'São Paulo',
+      state: 'SP',
+      subscriptionActive: true,
+      moderationMode: false,
+      maxActiveRequestsPerGuest: DEFAULT_MAX_ACTIVE_REQUESTS_PER_GUEST,
+    });
+
+    const seedTracks: SearchableTrack[] = [
+      {
+        trackId: '11111111-1111-4111-8111-111111111101',
+        title: 'Noite no Boteco (Piloto)',
+        artistDisplay: 'João da Viola',
+        composerHandle: '@joaodaviola',
+        genre: 'Sertanejo / Modão',
+        isOriginal: true,
+        durationMs: 24_000,
+        catalogVersion: 1,
+        lyricsSnippet: 'Quinta feira no boteco o copo cheio puxa o mic na mesa',
+        socialLinks: {
+          instagram: 'https://instagram.com/joaodaviola',
+          spotify: 'https://open.spotify.com',
+          tiktok: 'https://tiktok.com/@joaodaviola',
+        },
+      },
+      {
+        trackId: '22222222-2222-4222-8222-222222222202',
+        title: 'Samba da Esquina (Piloto)',
+        artistDisplay: 'Marina Ribeiro',
+        composerHandle: '@marinaribeiro',
+        genre: 'Pagode / Samba',
+        isOriginal: true,
+        durationMs: 20_000,
+        catalogVersion: 1,
+        lyricsSnippet: 'Na roda de samba o sorriso aparece bate na palma da mao',
+        socialLinks: {
+          instagram: 'https://instagram.com/marinaribeiro',
+          spotify: 'https://open.spotify.com',
+        },
+      },
+      {
+        trackId: '33333333-3333-4333-8333-333333333303',
+        title: 'Coração de Neon',
+        artistDisplay: 'Banda Estrada Real',
+        composerHandle: '@bandaestradareal',
+        genre: 'Pop Rock / MPB',
+        isOriginal: true,
+        durationMs: 192_000,
+        catalogVersion: 2,
+        lyricsSnippet: 'Luz da cidade acende o refrao na madrugada',
+        socialLinks: {
+          instagram: 'https://instagram.com/bandaestradareal',
+          tiktok: 'https://tiktok.com/@bandaestradareal',
+        },
+      },
+      {
+        trackId: '44444444-4444-4444-8444-444444444404',
+        title: 'Chão de Estrelas (Clássico)',
+        artistDisplay: 'Acervo Nacional',
+        composerHandle: '@acervonacional',
+        genre: 'MPB',
+        isOriginal: false,
+        durationMs: 210_000,
+        catalogVersion: 2,
+        lyricsSnippet: 'Minha vida era um palco iluminado',
+        socialLinks: {},
+      },
+    ];
+
+    for (const track of seedTracks) {
+      this.tracks.set(track.trackId, track);
+    }
+
+    this.promotions.set('promo-1', {
+      id: 'promo-1',
+      barId: pilotBarId,
+      title: 'Double Chopp até as 21h',
+      subtitle: 'Peça na mesa e ganhe prioridade cantando músicas autorais!',
+      badge: 'Promoção da Casa',
+      displaySeconds: 12,
+      isActive: true,
+    });
+    this.promotions.set('promo-2', {
+      id: 'promo-2',
+      barId: pilotBarId,
+      title: 'Porção de Fritas + Balde 5 Long Necks',
+      subtitle: 'Oferta especial de quinta a sábado.',
+      badge: 'Combo da Noite',
+      displaySeconds: 10,
+      isActive: true,
+    });
+  }
+
+  getBarBySlug(slug: string): BarRecord {
+    for (const bar of this.bars.values()) {
+      if (bar.slug === slug) return bar;
+    }
+    throw new DomainError(`Bar "${slug}" não encontrado.`, 404, 'BAR_NOT_FOUND');
+  }
+
+  getBarById(barId: string): BarRecord {
+    const bar = this.bars.get(barId);
+    if (!bar) {
+      throw new DomainError('Bar não encontrado.', 404, 'BAR_NOT_FOUND');
+    }
+    return bar;
+  }
+
+  async searchCatalog(barSlug: string, query: CatalogSearchQuery) {
+    const bar = this.getBarBySlug(barSlug);
+    const result = await this.searchProvider.search({
+      barId: bar.id,
+      query: query.q,
+      genre: query.genre,
+      onlyOriginals: query.onlyOriginals,
+      limit: query.limit,
+      offset: query.offset,
+    });
+
+    const itemsWithMeta = result.items.map((item) => {
+      const full = this.tracks.get(item.trackId);
+      return {
+        ...item,
+        composerHandle: full?.composerHandle ?? '',
+        socialLinks: full?.socialLinks ?? {},
+      };
+    });
+
+    return {
+      bar: {
+        id: bar.id,
+        slug: bar.slug,
+        name: bar.name,
+        moderationMode: bar.moderationMode,
+      },
+      items: itemsWithMeta,
+      totalEstimate: result.totalEstimate,
+      provider: result.provider,
+    };
+  }
+
+  getQueueSnapshot(barSlug: string, guestSessionId?: string) {
+    const bar = this.getBarBySlug(barSlug);
+    const activeStatuses = new Set<QueueItemStatus>([
+      'playing',
+      'queued',
+      'pending_approval',
+    ]);
+
+    const items = this.queue
+      .filter((q) => q.barId === bar.id && activeStatuses.has(q.status))
+      .sort((a, b) => {
+        if (a.status === 'playing' && b.status !== 'playing') return -1;
+        if (b.status === 'playing' && a.status !== 'playing') return 1;
+        return a.position - b.position;
+      });
+
+    const recentlyCompleted = this.queue
+      .filter((q) => q.barId === bar.id && q.status === 'completed')
+      .slice(-1)[0] ?? null;
+
+    const myItems = guestSessionId
+      ? items.filter((i) => i.guestSessionId === guestSessionId)
+      : [];
+
+    return {
+      bar: {
+        id: bar.id,
+        slug: bar.slug,
+        name: bar.name,
+        moderationMode: bar.moderationMode,
+        maxActiveRequestsPerGuest: bar.maxActiveRequestsPerGuest,
+      },
+      nowPlaying: items.find((i) => i.status === 'playing') ?? null,
+      queued: items.filter((i) => i.status === 'queued'),
+      pendingApproval: items.filter((i) => i.status === 'pending_approval'),
+      lastCompleted: recentlyCompleted,
+      myActiveRequestsCount: myItems.length,
+    };
+  }
+
+  async enqueueFromMesa(
+    barSlug: string,
+    guestSessionId: string,
+    input: EnqueueTrackInput,
+  ): Promise<QueueItemRecord> {
+    const bar = this.getBarBySlug(barSlug);
+    const track = this.tracks.get(input.trackId);
+    if (!track) {
+      throw new DomainError('Música não encontrada no catálogo.', 404, 'TRACK_NOT_FOUND');
+    }
+
+    const activeForGuest = this.queue.filter(
+      (q) =>
+        q.barId === bar.id &&
+        q.guestSessionId === guestSessionId &&
+        (q.status === 'queued' || q.status === 'pending_approval' || q.status === 'playing'),
+    );
+
+    if (activeForGuest.length >= bar.maxActiveRequestsPerGuest) {
+      throw new DomainError(
+        `Limite de ${bar.maxActiveRequestsPerGuest} músicas ativas na fila por mesa atingido. Aguarde a sua vez!`,
+        429,
+        'GUEST_QUEUE_LIMIT_REACHED',
+      );
+    }
+
+    const duplicateTrackInQueue = this.queue.find(
+      (q) =>
+        q.barId === bar.id &&
+        q.trackId === input.trackId &&
+        (q.status === 'queued' || q.status === 'pending_approval' || q.status === 'playing'),
+    );
+
+    if (duplicateTrackInQueue) {
+      throw new DomainError(
+        'Esta música já está na fila agora. Escolha outra para cantar!',
+        409,
+        'TRACK_ALREADY_QUEUED',
+      );
+    }
+
+    const maxPos = this.queue
+      .filter((q) => q.barId === bar.id)
+      .reduce((max, q) => Math.max(max, q.position), 0);
+
+    const item: QueueItemRecord = {
+      id: randomUUID(),
+      barId: bar.id,
+      trackId: track.trackId,
+      trackTitle: track.title,
+      artistDisplay: track.artistDisplay,
+      composerHandle: track.composerHandle,
+      isOriginal: track.isOriginal,
+      socialLinks: track.socialLinks,
+      guestSessionId,
+      singerName: input.singerName,
+      tableLabel: input.tableLabel,
+      pitchSemitones: input.pitchSemitones,
+      status: bar.moderationMode ? 'pending_approval' : 'queued',
+      position: maxPos + 1,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.queue.push(item);
+
+    await this.broadcaster.publish(bar.id, 'queue.updated', {
+      action: 'enqueued',
+      itemId: item.id,
+      status: item.status,
+    });
+
+    return item;
+  }
+
+  async updateQueueItem(itemId: string, action: QueueAction): Promise<QueueItemRecord> {
+    const item = this.queue.find((q) => q.id === itemId);
+    if (!item) {
+      throw new DomainError('Item da fila não encontrado.', 404, 'QUEUE_ITEM_NOT_FOUND');
+    }
+
+    switch (action) {
+      case 'approve':
+        item.status = 'queued';
+        break;
+      case 'start_playing':
+        for (const existing of this.queue) {
+          if (existing.barId === item.barId && existing.status === 'playing') {
+            existing.status = 'completed';
+          }
+        }
+        item.status = 'playing';
+        break;
+      case 'complete':
+        item.status = 'completed';
+        break;
+      case 'skip':
+        item.status = 'skipped';
+        break;
+      case 'cancel':
+        item.status = 'canceled';
+        break;
+      case 'move_up': {
+        const siblings = this.queue
+          .filter((q) => q.barId === item.barId && q.status === 'queued')
+          .sort((a, b) => a.position - b.position);
+        const idx = siblings.findIndex((s) => s.id === item.id);
+        if (idx > 0) {
+          const prev = siblings[idx - 1];
+          if (prev) {
+            const tmp = prev.position;
+            prev.position = item.position;
+            item.position = tmp;
+          }
+        }
+        break;
+      }
+    }
+
+    await this.broadcaster.publish(item.barId, 'queue.updated', {
+      action,
+      itemId: item.id,
+      status: item.status,
+    });
+
+    return item;
+  }
+
+  recordApplause(barSlug: string, count: number, queueItemId?: string) {
+    const bar = this.getBarBySlug(barSlug);
+    const result = this.applauseAggregator.enqueue(bar.id, count, queueItemId);
+    return {
+      barId: bar.id,
+      accepted: true,
+      queuedTotalInWindow: result.queuedTotalInWindow,
+    };
+  }
+
+  recordEngagementClick(
+    barId: string,
+    trackId: string,
+    targetPlatform: EngagementPlatform,
+    guestSessionId: string,
+  ): EngagementEventRecord {
+    this.getBarById(barId);
+    const track = this.tracks.get(trackId);
+    if (!track) {
+      throw new DomainError('Música não encontrada.', 404, 'TRACK_NOT_FOUND');
+    }
+
+    const record: EngagementEventRecord = {
+      id: randomUUID(),
+      barId,
+      trackId,
+      targetPlatform,
+      guestSessionId,
+      createdAt: new Date().toISOString(),
+    };
+    this.engagementEvents.push(record);
+    return record;
+  }
+
+  listEngagementEvents(trackId?: string): EngagementEventRecord[] {
+    if (!trackId) return [...this.engagementEvents];
+    return this.engagementEvents.filter((e) => e.trackId === trackId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pareamento e operação do Player do Bar
+  // ---------------------------------------------------------------------------
+
+  startDevicePairing(): { pairingCode: string; expiresAt: string } {
+    const pairingCode = generatePairingCode();
+    const expiresAtMs = Date.now() + 10 * 60 * 1000;
+    this.pairings.set(pairingCode, {
+      pairingCode,
+      expiresAtMs,
+      confirmedBarId: null,
+      deviceId: null,
+      issuedToken: null,
+    });
+
+    return {
+      pairingCode,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  confirmDevicePairing(barSlug: string, pairingCode: string, deviceName: string) {
+    const bar = this.getBarBySlug(barSlug);
+    const pending = this.pairings.get(pairingCode.toUpperCase());
+    if (!pending || pending.expiresAtMs < Date.now()) {
+      throw new DomainError(
+        'Código de pareamento inválido ou expirado.',
+        404,
+        'PAIRING_CODE_INVALID',
+      );
+    }
+
+    const rawToken = `spk_dev_${randomBytes(24).toString('hex')}`;
+    const device: BarDeviceRecord = {
+      id: randomUUID(),
+      barId: bar.id,
+      name: deviceName,
+      deviceTokenHash: hashDeviceToken(rawToken),
+      appVersion: null,
+      cachedTracksCount: 0,
+      lastHeartbeatAt: null,
+      revokedAt: null,
+    };
+
+    this.devices.set(device.id, device);
+    pending.confirmedBarId = bar.id;
+    pending.deviceId = device.id;
+    pending.issuedToken = rawToken;
+
+    return {
+      deviceId: device.id,
+      barId: bar.id,
+      name: device.name,
+    };
+  }
+
+  claimDevicePairingToken(pairingCode: string): {
+    paired: boolean;
+    deviceId?: string;
+    barId?: string;
+    deviceToken?: string;
+  } {
+    const pending = this.pairings.get(pairingCode.toUpperCase());
+    if (!pending || pending.expiresAtMs < Date.now()) {
+      throw new DomainError('Código de pareamento expirado.', 404, 'PAIRING_CODE_INVALID');
+    }
+
+    if (!pending.issuedToken || !pending.confirmedBarId || !pending.deviceId) {
+      return { paired: false };
+    }
+
+    const token = pending.issuedToken;
+    // O token em texto puro é entregue apenas uma vez no claim; apenas o hash fica armazenado.
+    pending.issuedToken = null;
+
+    return {
+      paired: true,
+      deviceId: pending.deviceId,
+      barId: pending.confirmedBarId,
+      deviceToken: token,
+    };
+  }
+
+  authenticateDevice(rawToken: string | undefined): BarDeviceRecord {
+    if (!rawToken) {
+      throw new DomainError('Token do dispositivo ausente.', 401, 'DEVICE_UNAUTHORIZED');
+    }
+    const tokenHash = hashDeviceToken(rawToken);
+    for (const device of this.devices.values()) {
+      if (device.deviceTokenHash === tokenHash && !device.revokedAt) {
+        return device;
+      }
+    }
+    throw new DomainError('Dispositivo não autorizado ou revogado.', 401, 'DEVICE_UNAUTHORIZED');
+  }
+
+  listDevices(barSlug: string): Array<Omit<BarDeviceRecord, 'deviceTokenHash'>> {
+    const bar = this.getBarBySlug(barSlug);
+    return Array.from(this.devices.values())
+      .filter((d) => d.barId === bar.id)
+      .map(({ deviceTokenHash: _hidden, ...safe }) => safe);
+  }
+
+  recordHeartbeat(device: BarDeviceRecord, input: PlayerHeartbeatInput) {
+    device.appVersion = input.appVersion;
+    device.cachedTracksCount = input.cachedTracksCount;
+    device.lastHeartbeatAt = new Date().toISOString();
+    return {
+      deviceId: device.id,
+      barId: device.barId,
+      lastHeartbeatAt: device.lastHeartbeatAt,
+    };
+  }
+
+  getPlayerSync(device: BarDeviceRecord, sinceVersion = 0) {
+    const bar = this.getBarById(device.barId);
+    const tracks = Array.from(this.tracks.values()).filter(
+      (t) => t.catalogVersion > sinceVersion,
+    );
+    const activePromotions = Array.from(this.promotions.values()).filter(
+      (p) => p.barId === bar.id && p.isActive,
+    );
+    const queue = this.getQueueSnapshot(bar.slug);
+
+    return {
+      bar: { id: bar.id, slug: bar.slug, name: bar.name },
+      latestCatalogVersion: tracks.reduce((max, t) => Math.max(max, t.catalogVersion), sinceVersion),
+      tracks,
+      promotions: activePromotions,
+      queue,
+    };
+  }
+
+  ingestPlayEventsBatch(device: BarDeviceRecord, events: readonly PlayEventInput[]) {
+    const bar = this.getBarById(device.barId);
+    let inserted = 0;
+    let duplicates = 0;
+
+    for (const ev of events) {
+      if (this.playEvents.has(ev.clientEventId)) {
+        duplicates++;
+        continue;
+      }
+
+      const track = this.tracks.get(ev.trackId);
+      let isValid = false;
+      let reason: string | null = null;
+
+      if (!bar.subscriptionActive) {
+        reason = 'inactive_bar_subscription';
+      } else if (!track || !track.isOriginal) {
+        reason = 'ineligible_track';
+      } else if (ev.playedMs < getMinimumValidPlayMs(track.durationMs)) {
+        reason = 'below_minimum_play_duration';
+      } else {
+        isValid = true;
+      }
+
+      this.playEvents.set(ev.clientEventId, {
+        clientEventId: ev.clientEventId,
+        barId: bar.id,
+        deviceId: device.id,
+        trackId: ev.trackId,
+        playedMs: ev.playedMs,
+        isValidForRoyalty: isValid,
+        invalidationReason: reason,
+        createdAt: new Date().toISOString(),
+      });
+      inserted++;
+    }
+
+    return {
+      acceptedCount: events.length,
+      insertedCount: inserted,
+      duplicateCount: duplicates,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Promoções e configurações do Bar
+  // ---------------------------------------------------------------------------
+
+  listPromotions(barSlug: string): PromotionRecord[] {
+    const bar = this.getBarBySlug(barSlug);
+    return Array.from(this.promotions.values()).filter((p) => p.barId === bar.id);
+  }
+
+  async createPromotion(
+    barSlug: string,
+    input: { title: string; subtitle: string; badge?: string; displaySeconds?: number },
+  ): Promise<PromotionRecord> {
+    const bar = this.getBarBySlug(barSlug);
+    const promo: PromotionRecord = {
+      id: randomUUID(),
+      barId: bar.id,
+      title: input.title,
+      subtitle: input.subtitle,
+      badge: input.badge ?? 'Promoção da Casa',
+      displaySeconds: input.displaySeconds ?? 10,
+      isActive: true,
+    };
+    this.promotions.set(promo.id, promo);
+    await this.broadcaster.publish(bar.id, 'promotions.updated', { promoId: promo.id });
+    return promo;
+  }
+
+  async togglePromotion(promotionId: string): Promise<PromotionRecord> {
+    const promo = this.promotions.get(promotionId);
+    if (!promo) {
+      throw new DomainError('Promoção não encontrada.', 404, 'PROMO_NOT_FOUND');
+    }
+    promo.isActive = !promo.isActive;
+    await this.broadcaster.publish(promo.barId, 'promotions.updated', {
+      promoId: promo.id,
+      isActive: promo.isActive,
+    });
+    return promo;
+  }
+
+  async setModerationMode(barSlug: string, enabled: boolean): Promise<BarRecord> {
+    const bar = this.getBarBySlug(barSlug);
+    bar.moderationMode = enabled;
+    await this.broadcaster.publish(bar.id, 'queue.updated', {
+      action: 'moderation_toggled',
+      moderationMode: enabled,
+    });
+    return bar;
+  }
+}
+
+const globalForSpotke = globalThis as unknown as {
+  __spotkeBarService?: BarOperationsService;
+};
+
+export function getBarOperationsService(): BarOperationsService {
+  if (!globalForSpotke.__spotkeBarService) {
+    globalForSpotke.__spotkeBarService = new BarOperationsService();
+  }
+  return globalForSpotke.__spotkeBarService;
+}

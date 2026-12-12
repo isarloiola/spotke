@@ -15,6 +15,7 @@ import {
   type StorageDiagnostics,
 } from './storage/opfs.js';
 import { PlayEventOutbox } from './storage/outbox.js';
+import { getPlayerSyncConfigFromEnv, sendPlayEventsBatch } from './network/sync-client.js';
 
 const INITIAL_ENGINE_STATE: KaraokeEngineState = {
   status: 'idle',
@@ -133,7 +134,14 @@ export function App() {
       },
     });
     engineRef.current = engine;
-    outboxRef.current = new PlayEventOutbox();
+    const syncConfig = getPlayerSyncConfigFromEnv();
+    outboxRef.current = new PlayEventOutbox(
+      syncConfig
+        ? {
+            sendBatch: (events) => sendPlayEventsBatch(syncConfig, events),
+          }
+        : undefined,
+    );
 
     const unsubscribe = engine.subscribe((state) => {
       if (active) setEngineState(state);

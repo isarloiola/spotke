@@ -156,3 +156,13 @@ Uma sprint ou tarefa `/goal` **só é considerada concluída** quando todos os i
 ### Boas práticas ao usar `/goal` nas sprints seguintes
 - Sempre cite **explicitamente o número da Sprint**, a **branch `feat/sprint-X-...`** e os **critérios do DoD** (`typecheck`, `lint`, `test`, `build`).
 - Ao final de cada `/goal`, revise o diff da branch, abra o Pull Request para a `main` e faça `git pull` na outra máquina para manter ambos os fundadores sincronizados.
+
+---
+
+## 5. Status das Sprints e Pendências de Validação Manual
+
+- **Sprint 0 (`feat/sprint-0-monorepo`):** Concluída (DoD automatizado verde — `typecheck`, `lint`, `test` e `build`).
+- **Sprint 1 (`feat/sprint-1-player`):** Concluída no DoD automatizado (29/29 testes verdes e PWA compilado).
+  - `[ ] PENDENTE — Validação manual em navegador/TV Box`: executar `pnpm --filter @spotke/player dev`, abrir `http://localhost:5173`, clicar em **Iniciar Karaokê Agora**, testar slider da guia vocal (`0%`–`100%`), controle de tom (`-4` a `+4`), painel do operador (tecla `O`) e simular modo offline no DevTools (confirmar reprodução sem rede e retenção no Outbox).
+- **Sprint 2 (`feat/sprint-2-mesa-qr`):** Concluída no DoD automatizado (33/33 testes verdes e `next build` aprovado).
+  - `[ ] PENDENTE — Validação manual em navegador`: executar `pnpm --filter @spotke/web dev`, abrir `http://localhost:3000/m/bar-piloto` (pedir música, aplaudir, clicar em seguir compositor) e `http://localhost:3000/bar` (moderar fila, parear código e criar banner promocional).
