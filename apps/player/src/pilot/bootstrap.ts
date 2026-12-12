@@ -8,7 +8,7 @@ import {
 } from '../storage/db.js';
 import { hasStemMedia, saveStemMedia } from '../storage/opfs.js';
 
-export const CURRENT_PILOT_SEED_VERSION = 2;
+export const CURRENT_PILOT_SEED_VERSION = 3;
 
 export interface PilotBootstrapResult {
   config: PlayerConfigState;
@@ -74,6 +74,7 @@ export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
         isOriginal: demo.isOriginal,
         durationMs: demo.durationMs,
         lufsIntegrated: demo.lufsIntegrated,
+        defaultPitchSemitones: 0,
         lyrics: demo.lyrics,
         cachedAt: nowIso,
       });

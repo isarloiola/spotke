@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers';
 import { enqueueTrackInputSchema } from '@spotke/shared';
+import { getUserAuthService, USER_SESSION_COOKIE_NAME } from '@/lib/auth-service';
 import { getBarOperationsService } from '@/lib/bar-service';
 import {
   createSignedGuestToken,
@@ -13,14 +14,27 @@ import {
   rateLimitExceededResponse,
 } from '@/lib/rate-limiter';
 
+async function resolveLoggedUser() {
+  const cookieStore = await cookies();
+  const userToken = cookieStore.get(USER_SESSION_COOKIE_NAME)?.value;
+  const auth = getUserAuthService();
+  const userId = auth.verifySessionToken(userToken);
+  return {
+    cookieStore,
+    user: userId ? auth.getUserById(userId) : null,
+  };
+}
+
 export async function GET(
   _request: Request,
   context: { params: Promise<{ barSlug: string }> },
 ) {
   try {
     const { barSlug } = await context.params;
-    const cookieStore = await cookies();
-    const guestId = verifySignedGuestToken(cookieStore.get(GUEST_SESSION_COOKIE_NAME)?.value);
+    const { cookieStore, user } = await resolveLoggedUser();
+    const guestId = user
+      ? `user:${user.id}`
+      : verifySignedGuestToken(cookieStore.get(GUEST_SESSION_COOKIE_NAME)?.value);
 
     const service = getBarOperationsService();
     const snapshot = service.getQueueSnapshot(barSlug, guestId ?? undefined);
@@ -45,18 +59,30 @@ export async function POST(
       return rateLimitExceededResponse(rateDecision);
     }
 
-    const body = await request.json();
-    const input = enqueueTrackInputSchema.parse(body);
+    const body = (await request.json()) as Record<string, unknown>;
+    const { cookieStore, user } = await resolveLoggedUser();
 
-    const cookieStore = await cookies();
-    const existingToken = cookieStore.get(GUEST_SESSION_COOKIE_NAME)?.value;
-    let guestId = verifySignedGuestToken(existingToken);
+    const effectiveBody = {
+      ...body,
+      singerName:
+        typeof body?.singerName === 'string' && body.singerName.trim()
+          ? body.singerName
+          : (user?.name ?? ''),
+    };
+    const input = enqueueTrackInputSchema.parse(effectiveBody);
+
+    let guestId: string | null = user ? `user:${user.id}` : null;
     let newCookieToken: string | null = null;
 
     if (!guestId) {
-      const created = createSignedGuestToken();
-      guestId = created.guestId;
-      newCookieToken = created.token;
+      const existingToken = cookieStore.get(GUEST_SESSION_COOKIE_NAME)?.value;
+      guestId = verifySignedGuestToken(existingToken);
+
+      if (!guestId) {
+        const created = createSignedGuestToken();
+        guestId = created.guestId;
+        newCookieToken = created.token;
+      }
     }
 
     const service = getBarOperationsService();

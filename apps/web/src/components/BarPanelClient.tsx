@@ -9,7 +9,6 @@ interface QueueItemView {
   artistDisplay: string;
   singerName: string;
   tableLabel?: string;
-  pitchSemitones: number;
   status: string;
 }
 
@@ -92,7 +91,7 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
 
   const handleQueueAction = async (
     itemId: string,
-    action: 'approve' | 'start_playing' | 'complete' | 'skip' | 'cancel' | 'move_up',
+    action: 'approve' | 'skip' | 'cancel' | 'move_up',
   ) => {
     await fetch(`/api/v1/bar/queue/${encodeURIComponent(itemId)}`, {
       method: 'PATCH',
@@ -222,31 +221,33 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Gestão da Fila */}
         <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 lg:col-span-7">
-          <h2 className="text-lg font-extrabold text-white">Controle da Fila ao Vivo</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-extrabold text-white">Fila do Karaokê</h2>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold text-emerald-300">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              Fila Automática Ativa — a TV inicia e avança sozinha
+            </span>
+          </div>
 
           {queue?.nowPlaying && (
             <div className="flex items-center justify-between rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
               <div>
-                <span className="text-[11px] font-bold text-amber-300 uppercase">Tocando agora</span>
+                <span className="text-[11px] font-bold text-amber-300 uppercase">
+                  No palco agora (automático)
+                </span>
                 <p className="text-base font-extrabold text-white">{queue.nowPlaying.trackTitle}</p>
-                <p className="text-xs text-zinc-300">{queue.nowPlaying.singerName}</p>
+                <p className="text-xs text-zinc-300">
+                  {queue.nowPlaying.singerName}
+                  {queue.nowPlaying.tableLabel ? ` · ${queue.nowPlaying.tableLabel}` : ''}
+                </p>
               </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleQueueAction(queue.nowPlaying!.id, 'complete')}
-                  className="cursor-pointer rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-zinc-950"
-                >
-                  Concluir
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleQueueAction(queue.nowPlaying!.id, 'skip')}
-                  className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold"
-                >
-                  Pular
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => void handleQueueAction(queue.nowPlaying!.id, 'skip')}
+                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:border-amber-500"
+              >
+                Pular (emergência)
+              </button>
             </div>
           )}
 
@@ -289,10 +290,10 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
 
           <div className="space-y-2">
             <h3 className="text-xs font-bold tracking-wider text-zinc-400 uppercase">
-              Na Fila ({queue?.queued.length ?? 0})
+              A seguir ({queue?.queued.length ?? 0})
             </h3>
             {!queue || queue.queued.length === 0 ? (
-              <p className="text-sm text-zinc-500">Sem pedidos na fila no momento.</p>
+              <p className="text-sm text-zinc-500">Sem pedidos aguardando no momento.</p>
             ) : (
               queue.queued.map((item, idx) => (
                 <div
@@ -309,18 +310,11 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
                     </p>
                   </div>
                   <div className="flex gap-1.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => void handleQueueAction(item.id, 'start_playing')}
-                      className="cursor-pointer rounded bg-amber-500 px-2.5 py-1 font-bold text-zinc-950"
-                    >
-                      Chamar
-                    </button>
                     {idx > 0 && (
                       <button
                         type="button"
                         onClick={() => void handleQueueAction(item.id, 'move_up')}
-                        className="cursor-pointer rounded border border-zinc-700 px-2 py-1"
+                        className="cursor-pointer rounded border border-zinc-700 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800"
                       >
                         Subir
                       </button>
@@ -328,7 +322,7 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
                     <button
                       type="button"
                       onClick={() => void handleQueueAction(item.id, 'cancel')}
-                      className="cursor-pointer rounded border border-zinc-700 px-2 py-1 text-zinc-400"
+                      className="cursor-pointer rounded border border-zinc-700 px-2.5 py-1 text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
                     >
                       Remover
                     </button>

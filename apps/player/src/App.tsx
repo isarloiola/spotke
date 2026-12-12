@@ -5,7 +5,11 @@ import {
   type KaraokeEngineState,
 } from '@spotke/audio-engine';
 import { OperatorDock } from './components/OperatorDock.js';
-import { TvStage, type StageMode } from './components/TvStage.js';
+import {
+  TvStage,
+  type ApplauseBurstVisual,
+  type StageMode,
+} from './components/TvStage.js';
 import {
   claimDevicePairing,
   computeJitteredIntervalMs,
@@ -53,6 +57,10 @@ const INITIAL_ENGINE_STATE: KaraokeEngineState = {
   },
 };
 
+const APPLAUSE_EMOJIS = ['👏', '🔥', '⭐', '🎤'] as const;
+const STORIES_AUTO_SECONDS = 6;
+const INTRO_ANNOUNCEMENT_MS = 2_400;
+
 export function App() {
   const [loading, setLoading] = useState(true);
   const [barName, setBarName] = useState('Bar Piloto Spotkê');
@@ -70,8 +78,12 @@ export function App() {
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [operatorOpen, setOperatorOpen] = useState(false);
   const [stageMode, setStageMode] = useState<StageMode>('intermission');
+  const [storiesCountdownSec, setStoriesCountdownSec] = useState(STORIES_AUTO_SECONDS);
+
   const [engineState, setEngineState] = useState<KaraokeEngineState>(INITIAL_ENGINE_STATE);
   const [storageDiagnostics, setStorageDiagnostics] = useState<StorageDiagnostics | null>(null);
   const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
@@ -80,13 +92,20 @@ export function App() {
   const [lastFinishedTrack, setLastFinishedTrack] = useState<CachedTrackRecord | null>(null);
   const [lastFinishedSinger, setLastFinishedSinger] = useState<string | null>(null);
   const [applauseCount, setApplauseCount] = useState(0);
+  const [applauseBursts, setApplauseBursts] = useState<ApplauseBurstVisual[]>([]);
 
   const engineRef = useRef<DualStemKaraokeEngine | null>(null);
   const outboxRef = useRef<PlayEventOutbox | null>(null);
   const currentStartedAtRef = useRef<string | null>(null);
   const loadedItemIdRef = useRef<string | null>(null);
+  const autoStartingItemIdRef = useRef<string | null>(null);
+
   const catalogRef = useRef<CachedTrackRecord[]>([]);
   catalogRef.current = catalog;
+  const queueRef = useRef<LocalQueueItem[]>([]);
+  queueRef.current = queue;
+  const stageModeRef = useRef<StageMode>(stageMode);
+  stageModeRef.current = stageMode;
 
   const catalogMap = useMemo(
     () => new Map(catalog.map((track) => [track.trackId, track])),
@@ -95,15 +114,31 @@ export function App() {
 
   const currentItem = queue[0] ?? null;
   const currentTrack = currentItem ? (catalogMap.get(currentItem.trackId) ?? null) : null;
+  const nextItem = useMemo(() => {
+    const item = queue[1];
+    if (!item) return null;
+    return {
+      item,
+      track: catalogMap.get(item.trackId),
+    };
+  }, [queue, catalogMap]);
 
-  const upcomingQueue = useMemo(
-    () =>
-      queue.slice(1).map((item) => ({
-        item,
-        track: catalogMap.get(item.trackId),
-      })),
-    [queue, catalogMap],
-  );
+  const spawnApplauseVisual = useCallback((count = 1) => {
+    const visualCount = Math.min(8, Math.max(1, count));
+    const created: ApplauseBurstVisual[] = [];
+    for (let i = 0; i < visualCount; i++) {
+      created.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${i}`,
+        emoji: APPLAUSE_EMOJIS[Math.floor(Math.random() * APPLAUSE_EMOJIS.length)] ?? '👏',
+        leftPct: 10 + Math.round(Math.random() * 80),
+      });
+    }
+    setApplauseBursts((prev) => [...prev.slice(-24), ...created]);
+    const ids = new Set(created.map((c) => c.id));
+    setTimeout(() => {
+      setApplauseBursts((prev) => prev.filter((item) => !ids.has(item.id)));
+    }, 2_600);
+  }, []);
 
   const refreshOutboxCount = useCallback(async () => {
     if (!outboxRef.current) return;
@@ -131,7 +166,11 @@ export function App() {
 
       for (const remoteTrack of manifest.tracks) {
         const local = existing.get(remoteTrack.trackId);
-        if (!local || (remoteTrack.lyrics && remoteTrack.catalogVersion > 1)) {
+        if (
+          !local ||
+          (remoteTrack.lyrics && remoteTrack.catalogVersion > 1) ||
+          local.defaultPitchSemitones !== (remoteTrack.defaultPitchSemitones ?? 0)
+        ) {
           const lyrics = remoteTrack.lyrics ?? local?.lyrics;
           if (!lyrics) continue;
 
@@ -144,6 +183,8 @@ export function App() {
             isOriginal: remoteTrack.isOriginal,
             durationMs: remoteTrack.durationMs,
             lufsIntegrated: local?.lufsIntegrated ?? -14.0,
+            defaultPitchSemitones: remoteTrack.defaultPitchSemitones ?? 0,
+            musicalKey: remoteTrack.musicalKey,
             lyrics,
             cachedAt: new Date().toISOString(),
           };
@@ -190,10 +231,19 @@ export function App() {
     }
     await tx.done;
 
-    setQueue(merged);
-    if (snapshot.nowPlaying) {
-      setStageMode('playing');
+    const newHeadId = merged[0]?.id ?? null;
+    if (loadedItemIdRef.current && loadedItemIdRef.current !== newHeadId) {
+      // A música em execução foi pulada/alterada remotamente no painel do bar
+      engineRef.current?.stop();
+      loadedItemIdRef.current = null;
+      autoStartingItemIdRef.current = null;
+      currentStartedAtRef.current = null;
+      if (!newHeadId && stageModeRef.current !== 'stories') {
+        setStageMode('intermission');
+      }
     }
+
+    setQueue(merged);
   }, []);
 
   const syncPromotionsFromServer = useCallback(async (baseUrl: string, slug: string) => {
@@ -214,9 +264,7 @@ export function App() {
         });
       }
       await tx.done;
-      if (active.length > 0) {
-        setPromotions(active);
-      }
+      setPromotions(active);
     } catch {
       // Mantém banners em cache
     }
@@ -247,10 +295,10 @@ export function App() {
   }, []);
 
   const handleTrackNaturalEnd = useCallback(async () => {
-    const finishedItem = queue[0];
+    const finishedItem = queueRef.current[0];
     if (!finishedItem) return;
 
-    const finishedTrack = catalogMap.get(finishedItem.trackId) ?? null;
+    const finishedTrack = catalogRef.current.find((t) => t.trackId === finishedItem.trackId) ?? null;
     const duration = engineRef.current?.getState().durationMs ?? finishedTrack?.durationMs ?? 0;
 
     await recordCompletedOrSkippedPlay(finishedItem, duration);
@@ -260,11 +308,13 @@ export function App() {
     }
 
     loadedItemIdRef.current = null;
+    autoStartingItemIdRef.current = null;
     currentStartedAtRef.current = null;
     setLastFinishedTrack(finishedTrack);
     setLastFinishedSinger(finishedItem.singerName);
+    setStoriesCountdownSec(STORIES_AUTO_SECONDS);
     setStageMode('stories');
-  }, [queue, catalogMap, apiBaseUrl, recordCompletedOrSkippedPlay, removeQueueItem]);
+  }, [apiBaseUrl, recordCompletedOrSkippedPlay, removeQueueItem]);
 
   const handleTrackEndRef = useRef(handleTrackNaturalEnd);
   handleTrackEndRef.current = handleTrackNaturalEnd;
@@ -350,7 +400,9 @@ export function App() {
     es.addEventListener('applause.burst', (ev) => {
       try {
         const payload = JSON.parse((ev as MessageEvent<string>).data) as { count?: number };
-        setApplauseCount((c) => c + (payload.count ?? 1));
+        const count = payload.count ?? 1;
+        setApplauseCount((c) => c + count);
+        spawnApplauseVisual(count);
       } catch {
         // Ignora
       }
@@ -379,9 +431,10 @@ export function App() {
     applyRemoteQueueSnapshot,
     syncCatalogFromServer,
     syncPromotionsFromServer,
+    spawnApplauseVisual,
   ]);
 
-  // Heartbeat com Jitter (anti-thundering herd) quando a TV estiver pareada
+  // Heartbeat com Jitter quando TV pareada
   useEffect(() => {
     const syncConfig = getPlayerSyncConfigFromEnv();
     if (!syncConfig || !isPaired) return;
@@ -418,31 +471,48 @@ export function App() {
     };
   }, [isPaired, syncConnected, refreshOutboxCount]);
 
-  // Monitoramento online/offline + atalho tecla O
+  const handleToggleFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen?.();
+      } else {
+        await document.exitFullscreen?.();
+      }
+    } catch {
+      // Navegador pode restringir fullscreen fora de ambiente compatível
+    }
+  }, []);
+
+  // Monitoramento online/offline + atalhos O (Operador) e F (Tela cheia) + fullscreenchange
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
+    const onFullscreenChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.key.toLowerCase() === 'o' &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement)
-      ) {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'o') {
         setOperatorOpen((prev) => !prev);
+      } else if (key === 'f') {
+        void handleToggleFullscreen();
       }
     };
 
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
+  }, [handleToggleFullscreen]);
 
-  // Atualização otimizada do cursor da letra (~30fps) para poupar CPU em TV Box
+  // Atualização otimizada do cursor da letra (~30fps)
   useEffect(() => {
     if (engineState.status !== 'playing') return;
     const interval = setInterval(() => {
@@ -453,14 +523,30 @@ export function App() {
     return () => clearInterval(interval);
   }, [engineState.status]);
 
-  // Rotação de banners promocionais no intervalo
+  // Rotação contínua de promoções na TV (tanto em espera quanto durante músicas)
   useEffect(() => {
-    if (stageMode !== 'intermission' || promotions.length <= 1) return;
+    if (promotions.length <= 1) return;
     const timer = setInterval(() => {
       setPromoIdx((prev) => (prev + 1) % promotions.length);
     }, 10_000);
     return () => clearInterval(timer);
-  }, [stageMode, promotions.length]);
+  }, [promotions.length]);
+
+  // Contagem regressiva automática no modo Stories (6s -> avança sozinho)
+  useEffect(() => {
+    if (stageMode !== 'stories') return;
+    const timer = setInterval(() => {
+      setStoriesCountdownSec((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          setStageMode(queueRef.current[0] ? 'intro' : 'intermission');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1_000);
+    return () => clearInterval(timer);
+  }, [stageMode]);
 
   const loadCurrentItemIfNeeded = useCallback(async (item: LocalQueueItem) => {
     const engine = engineRef.current;
@@ -474,7 +560,6 @@ export function App() {
       loadStemMedia(item.trackId, 'vocals'),
     ]);
 
-    // Se a faixa foi recém-publicada no /compositor sem stems R2, sintetiza fallback sincronizado!
     if (!instBuf || !vocBuf) {
       const track = catalogRef.current.find((t) => t.trackId === item.trackId);
       if (!track) return false;
@@ -488,25 +573,96 @@ export function App() {
     }
 
     await engine.loadStems(instBuf, vocBuf);
-    engine.setPitchSemitones(item.pitchSemitones);
+    const track = catalogRef.current.find((t) => t.trackId === item.trackId);
+    engine.setPitchSemitones(track?.defaultPitchSemitones ?? item.pitchSemitones ?? 0);
     loadedItemIdRef.current = item.id;
     return true;
   }, []);
 
-  const handleStartPlayback = useCallback(async () => {
+  // Reprodução 100% automática: detecta música na cabeça da fila e inicia sozinho
+  useEffect(() => {
+    if (loading || !audioUnlocked || stageMode === 'stories') return;
+    if (!currentItem) {
+      if (stageMode !== 'intermission') {
+        setStageMode('intermission');
+      }
+      return;
+    }
+    if (
+      loadedItemIdRef.current === currentItem.id ||
+      autoStartingItemIdRef.current === currentItem.id
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    autoStartingItemIdRef.current = currentItem.id;
+    setStageMode('intro');
+
+    void (async () => {
+      try {
+        const [loaded] = await Promise.all([
+          loadCurrentItemIfNeeded(currentItem),
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, INTRO_ANNOUNCEMENT_MS);
+          }),
+        ]);
+
+        if (cancelled || !loaded || queueRef.current[0]?.id !== currentItem.id) {
+          if (autoStartingItemIdRef.current === currentItem.id) {
+            autoStartingItemIdRef.current = null;
+          }
+          return;
+        }
+
+        currentStartedAtRef.current = new Date().toISOString();
+        setApplauseCount(0);
+        setStageMode('playing');
+        await engineRef.current?.play();
+
+        if (apiBaseUrl) {
+          void notifyQueueItemAction(apiBaseUrl, currentItem.id, 'start_playing').catch(
+            () => undefined,
+          );
+        }
+      } catch {
+        if (autoStartingItemIdRef.current === currentItem.id) {
+          autoStartingItemIdRef.current = null;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, audioUnlocked, stageMode, currentItem, apiBaseUrl, loadCurrentItemIfNeeded]);
+
+  const handleUnlockStage = useCallback(async () => {
+    try {
+      await engineRef.current?.unlockAudio();
+    } catch {
+      // Segue mesmo se navegador exigir novo ciclo
+    }
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen?.();
+      }
+    } catch {
+      // Fullscreen opcional se bloqueado pelo ambiente
+    }
+    setAudioUnlocked(true);
+  }, []);
+
+  const handleStartOrResume = useCallback(async () => {
     if (!currentItem || !engineRef.current) return;
     const ok = await loadCurrentItemIfNeeded(currentItem);
     if (!ok) return;
-
-    currentStartedAtRef.current = new Date().toISOString();
-    setApplauseCount(0);
+    if (!currentStartedAtRef.current) {
+      currentStartedAtRef.current = new Date().toISOString();
+    }
     setStageMode('playing');
     await engineRef.current.play();
-
-    if (apiBaseUrl) {
-      void notifyQueueItemAction(apiBaseUrl, currentItem.id, 'start_playing').catch(() => undefined);
-    }
-  }, [currentItem, apiBaseUrl, loadCurrentItemIfNeeded]);
+  }, [currentItem, loadCurrentItemIfNeeded]);
 
   const handlePause = useCallback(() => {
     engineRef.current?.pause();
@@ -535,6 +691,7 @@ export function App() {
     }
 
     loadedItemIdRef.current = null;
+    autoStartingItemIdRef.current = null;
     currentStartedAtRef.current = null;
     setStageMode('intermission');
   }, [currentItem, apiBaseUrl, recordCompletedOrSkippedPlay, removeQueueItem]);
@@ -552,7 +709,6 @@ export function App() {
                 trackId,
                 singerName,
                 tableLabel,
-                pitchSemitones: engineState.pitchSemitones,
               }),
             },
           );
@@ -567,18 +723,19 @@ export function App() {
       }
 
       const db = await getPlayerDb();
+      const track = catalogRef.current.find((t) => t.trackId === trackId);
       const newItem: LocalQueueItem = {
         id: crypto.randomUUID(),
         trackId,
         singerName,
         tableLabel,
-        pitchSemitones: engineState.pitchSemitones,
+        pitchSemitones: track?.defaultPitchSemitones ?? 0,
         addedAt: new Date().toISOString(),
       };
       await db.put('queue', newItem);
       setQueue((prev) => [...prev, newItem]);
     },
-    [apiBaseUrl, barSlug, engineState.pitchSemitones, applyRemoteQueueSnapshot],
+    [apiBaseUrl, barSlug, applyRemoteQueueSnapshot],
   );
 
   const handleFlushOutbox = useCallback(async () => {
@@ -589,7 +746,7 @@ export function App() {
       result.remainingCount > 0
         ? isPaired
           ? `Pendente (${result.remainingCount}): ${result.lastError ?? 'aguardando conexão.'}`
-          : `${result.remainingCount} evento(s) salvo(s) localmente. Pareie a TV no Painel do Operador para enviar.`
+          : `${result.remainingCount} evento(s) salvo(s) localmente. Pareie a TV no painel Bastidores para enviar.`
         : 'Outbox zerado e sincronizado com o servidor.',
     );
   }, [isPaired, refreshOutboxCount]);
@@ -603,7 +760,6 @@ export function App() {
       const res = await startDevicePairing(apiBaseUrl);
       setPairingCode(res.pairingCode);
 
-      // Faz polling suave a cada 2s até o dono do bar confirmar em /bar
       const poll = setInterval(() => {
         void claimDevicePairing(apiBaseUrl, res.pairingCode)
           .then((claim) => {
@@ -625,42 +781,35 @@ export function App() {
 
   if (loading) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-zinc-950 text-zinc-200">
-        <p className="text-lg font-semibold">Carregando catálogo offline e motor de áudio...</p>
+      <div className="flex h-screen w-screen items-center justify-center bg-black text-zinc-200">
+        <p className="text-lg font-semibold">Preparando palco...</p>
       </div>
     );
   }
 
   return (
-    <div className="h-full w-full overflow-hidden">
+    <div className="h-screen w-screen overflow-hidden">
       <TvStage
         barName={barName}
         barSlug={barSlug}
         qrBaseUrl={apiBaseUrl || null}
-        isOnline={isOnline}
         syncConnected={syncConnected}
-        isPaired={isPaired}
+        audioUnlocked={audioUnlocked}
+        isFullscreen={isFullscreen}
         stageMode={stageMode}
         currentItem={currentItem}
         currentTrack={currentTrack}
         lastFinishedTrack={lastFinishedTrack}
         lastFinishedSinger={lastFinishedSinger}
-        upcomingQueue={upcomingQueue}
+        nextItem={nextItem}
         activePromotion={promotions[promoIdx] ?? null}
         engineState={engineState}
-        cachedTracksCount={catalog.length}
-        pendingOutboxCount={pendingOutboxCount}
-        storageDiagnostics={storageDiagnostics}
         applauseCount={applauseCount}
-        onStartPlayback={() => void handleStartPlayback()}
+        applauseBursts={applauseBursts}
+        storiesCountdownSec={storiesCountdownSec}
+        onUnlockStage={() => void handleUnlockStage()}
+        onToggleFullscreen={() => void handleToggleFullscreen()}
         onToggleOperator={() => setOperatorOpen((prev) => !prev)}
-        onTriggerApplause={() => setApplauseCount((c) => c + 1)}
-        onNextFromStories={() => {
-          setStageMode(currentItem ? 'playing' : 'intermission');
-          if (currentItem) {
-            void handleStartPlayback();
-          }
-        }}
       />
 
       <OperatorDock
@@ -676,12 +825,11 @@ export function App() {
         pendingOutboxCount={pendingOutboxCount}
         lastSyncMessage={lastSyncMessage}
         onClose={() => setOperatorOpen(false)}
-        onPlay={() => void handleStartPlayback()}
+        onPlay={() => void handleStartOrResume()}
         onPause={handlePause}
         onRestart={() => void handleRestart()}
         onSkip={() => void handleSkip()}
         onChangeVocalGuide={(gain) => engineRef.current?.setVocalGuideGain(gain)}
-        onChangePitch={(semitones) => engineRef.current?.setPitchSemitones(semitones)}
         onAddTrackToQueue={(trackId, singer, table) =>
           void handleAddTrackToQueue(trackId, singer, table)
         }

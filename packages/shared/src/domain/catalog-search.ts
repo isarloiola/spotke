@@ -15,6 +15,8 @@ export interface CatalogSearchItem {
   isOriginal: boolean;
   durationMs: number;
   catalogVersion: number;
+  defaultPitchSemitones?: number;
+  musicalKey?: string;
 }
 
 export interface CatalogSearchResult {

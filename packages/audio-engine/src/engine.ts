@@ -201,6 +201,13 @@ export class DualStemKaraokeEngine {
     this.emitState();
   }
 
+  async unlockAudio(): Promise<void> {
+    const ctx = await this.ensureGraph();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+  }
+
   async play(): Promise<void> {
     if (!this.instrumentalBuffer || !this.vocalsBuffer) {
       throw new Error('Nenhuma música carregada no motor de áudio.');

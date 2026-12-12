@@ -166,4 +166,46 @@ describe('Sprint 2 — Mesa QR, Painel do Bar e Realtime Broadcast', () => {
     expect(click.targetPlatform).toBe('instagram');
     expect(service.listEngagementEvents('11111111-1111-4111-8111-111111111101')).toHaveLength(1);
   });
+
+  it('inicia fila automaticamente sem clicar em chamar, avança sozinho ao concluir e respeita o tom do artista', async () => {
+    const service = new BarOperationsService();
+
+    service.upsertPublishedTrack({
+      trackId: '88888888-8888-4888-8888-888888888808',
+      title: 'Faixa Tom Definido pelo Artista',
+      artistDisplay: 'Compositor Autoral',
+      composerHandle: '@compositor',
+      genre: 'MPB',
+      isOriginal: true,
+      durationMs: 90_000,
+      catalogVersion: 3,
+      defaultPitchSemitones: -2,
+      musicalKey: 'Lá Menor (Am)',
+      socialLinks: {},
+    });
+
+    // Primeiro pedido com palco livre já nasce em playing e aplica o tom (-2) do artista
+    const first = await service.enqueueFromMesa('bar-piloto', 'guest-auto-1', {
+      trackId: '88888888-8888-4888-8888-888888888808',
+      singerName: 'Rafael',
+      pitchSemitones: 3, // tentativa ignorada: artista fixou em -2
+    });
+    expect(first.status).toBe('playing');
+    expect(first.pitchSemitones).toBe(-2);
+
+    // Segundo pedido entra na fila aguardando
+    const second = await service.enqueueFromMesa('bar-piloto', 'guest-auto-2', {
+      trackId: '22222222-2222-4222-8222-222222222202',
+      singerName: 'Bianca',
+      pitchSemitones: 0,
+    });
+    expect(second.status).toBe('queued');
+
+    // Ao concluir a primeira música, a segunda é promovida automaticamente para playing
+    await service.updateQueueItem(first.id, 'complete');
+    const snapAfterComplete = service.getQueueSnapshot('bar-piloto');
+    expect(snapAfterComplete.nowPlaying?.id).toBe(second.id);
+    expect(snapAfterComplete.nowPlaying?.status).toBe('playing');
+    expect(snapAfterComplete.queued).toHaveLength(0);
+  });
 });

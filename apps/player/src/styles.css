@@ -8,5 +8,112 @@
     height: 100%;
     width: 100%;
     margin: 0;
+    overflow: hidden;
+    background-color: #040407;
   }
+}
+
+@keyframes ambient-drift {
+  0% {
+    transform: translate3d(-4%, -3%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.08);
+  }
+  100% {
+    transform: translate3d(-4%, -3%, 0) scale(1);
+  }
+}
+
+@keyframes ambient-beam {
+  0% {
+    transform: rotate(-8deg) translate3d(-6%, 0, 0) scale(1.04);
+    opacity: 0.35;
+  }
+  50% {
+    transform: rotate(8deg) translate3d(6%, -3%, 0) scale(1.12);
+    opacity: 0.65;
+  }
+  100% {
+    transform: rotate(-8deg) translate3d(-6%, 0, 0) scale(1.04);
+    opacity: 0.35;
+  }
+}
+
+@keyframes float-up-fade {
+  0% {
+    transform: translate3d(0, 24px, 0) scale(0.75);
+    opacity: 0;
+  }
+  18% {
+    transform: translate3d(0, -10px, 0) scale(1.1);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(0, -240px, 0) scale(0.95);
+    opacity: 0;
+  }
+}
+
+@keyframes eq-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes soft-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: 1;
+  }
+}
+
+@keyframes promo-progress {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.animate-ambient-drift {
+  animation: ambient-drift 20s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-ambient-beam {
+  animation: ambient-beam 16s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-float-up-fade {
+  animation: float-up-fade 2.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-eq-bar {
+  transform-origin: bottom;
+  animation: eq-bounce 0.75s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-soft-breathe {
+  animation: soft-breathe 4.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-promo-progress {
+  transform-origin: left;
+  animation: promo-progress 10s linear infinite;
+  will-change: transform;
 }

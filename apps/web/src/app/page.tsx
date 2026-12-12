@@ -5,15 +5,15 @@ export default function HomePage() {
     <main className="mx-auto flex min-h-screen max-w-4xl flex-col justify-center gap-8 px-6 py-12">
       <div className="space-y-3">
         <span className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs font-bold tracking-widest text-amber-300 uppercase">
-          Spotkê · Sprint 2
+          Spotkê · Karaokê Autônomo
         </span>
         <h1 className="text-4xl font-black tracking-tight text-white sm:text-5xl">
           Karaokê interativo para bares e compositores independentes
         </h1>
         <p className="max-w-2xl text-base text-zinc-400">
-          Ambiente integrado de demonstração local. Acesse diretamente o Web App da Mesa (simulando
-          o QR Code escaneado pelo cliente) ou o Painel do Bar para gerenciar a fila, parear TVs e
-          exibir promoções.
+          A fila anda sozinha e a TV inicia em tela cheia com wallpapers animados. Clientes pedem no
+          celular com ou sem conta, sem ajustes técnicos, enquanto o artista define o tom oficial
+          da obra.
         </p>
       </div>
 

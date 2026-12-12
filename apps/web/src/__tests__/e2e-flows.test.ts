@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BarOperationsService } from '../lib/bar-service';
+import { UserAuthService } from '../lib/auth-service';
+import { BarOperationsService, DomainError } from '../lib/bar-service';
 import {
   buildDigitalContractText,
   ComposerPortalService,
@@ -55,9 +56,9 @@ describe('Sprint 5 — Fluxos E2E Ponta a Ponta, Rate Limiting e Observabilidade
       tableLabel: 'Mesa 07',
       pitchSemitones: 2,
     });
-    expect(queueItem.status).toBe('queued');
+    expect(queueItem.status).toBe('playing');
+    expect(queueItem.pitchSemitones).toBe(0);
 
-    await barService.updateQueueItem(queueItem.id, 'start_playing');
     barService.recordApplause('bar-piloto', 4, queueItem.id);
     const burst = await barService.applauseAggregator.flushBar(barService.getBarBySlug('bar-piloto').id);
     expect(burst).toBe(4);
@@ -254,5 +255,42 @@ describe('Sprint 5 — Fluxos E2E Ponta a Ponta, Rate Limiting e Observabilidade
 
     expect(events).toContain('catalog.updated');
     unsub();
+  });
+
+  it('Autenticação mobile: cadastra conta, bloqueia duplicidade, valida senha e assina token de sessão', () => {
+    const auth = new UserAuthService();
+
+    const created = auth.register({
+      name: 'Mariana Costa',
+      email: 'mariana@spotke.com.br',
+      password: 'minhasenha123',
+    });
+    expect(created.name).toBe('Mariana Costa');
+    expect((created as unknown as Record<string, unknown>).passwordHash).toBeUndefined();
+
+    expect(() =>
+      auth.register({
+        name: 'Outra Mariana',
+        email: 'MARIANA@spotke.com.br',
+        password: 'outrasenha',
+      }),
+    ).toThrowError(DomainError);
+
+    expect(() =>
+      auth.login({
+        email: 'mariana@spotke.com.br',
+        password: 'errada',
+      }),
+    ).toThrowError(DomainError);
+
+    const logged = auth.login({
+      email: 'mariana@spotke.com.br',
+      password: 'minhasenha123',
+    });
+    expect(logged.id).toBe(created.id);
+
+    const token = auth.createSessionToken(logged.id);
+    expect(auth.verifySessionToken(token)).toBe(logged.id);
+    expect(auth.verifySessionToken(`${token}adulterado`)).toBeNull();
   });
 });

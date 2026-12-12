@@ -12,7 +12,10 @@ export async function PATCH(
     const input = updateLyricsInputSchema.parse(body);
 
     const service = getComposerPortalService();
-    const track = service.updateTrackLyrics(id, input.lyrics);
+    const track = service.updateTrackLyrics(id, input.lyrics, {
+      defaultPitchSemitones: input.defaultPitchSemitones,
+      musicalKey: input.musicalKey,
+    });
     return jsonOk({ track });
   } catch (err) {
     return handleApiError(err);

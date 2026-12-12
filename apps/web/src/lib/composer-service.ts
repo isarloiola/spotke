@@ -52,6 +52,8 @@ export interface ComposerTrackRecord {
   composerHandle: string;
   genre: string;
   isOriginal: boolean;
+  defaultPitchSemitones: number;
+  musicalKey: string;
   rawLyricsText: string;
   hasSeparateInstrumental: boolean;
   status: TrackStatus;
@@ -123,6 +125,8 @@ export class ComposerPortalService {
       composerHandle: '@joaodaviola',
       genre: 'Sertanejo / Modão',
       isOriginal: true,
+      defaultPitchSemitones: 0,
+      musicalKey: 'Sol Maior (G)',
       rawLyricsText: rawLyrics,
       hasSeparateInstrumental: false,
       status: 'ready_for_review',
@@ -195,9 +199,11 @@ export class ComposerPortalService {
       artistDisplay: input.artistDisplay,
       composerHandle,
       genre: input.genre,
-      isOriginal: input.isOriginal,
+      isOriginal: input.isOriginal ?? true,
+      defaultPitchSemitones: input.defaultPitchSemitones ?? 0,
+      musicalKey: input.musicalKey?.trim() || 'Original (0 st)',
       rawLyricsText: input.rawLyricsText,
-      hasSeparateInstrumental: input.hasSeparateInstrumental,
+      hasSeparateInstrumental: input.hasSeparateInstrumental ?? false,
       status: 'draft',
       durationMs: null,
       lufsIntegrated: null,
@@ -357,7 +363,11 @@ export class ComposerPortalService {
     return track;
   }
 
-  updateTrackLyrics(trackId: string, lyrics: LyricsDocument): ComposerTrackRecord {
+  updateTrackLyrics(
+    trackId: string,
+    lyrics: LyricsDocument,
+    tuning?: { defaultPitchSemitones?: number; musicalKey?: string },
+  ): ComposerTrackRecord {
     const track = this.getTrackById(trackId);
     if (track.status === 'blocked_copyright') {
       throw new DomainError(
@@ -373,6 +383,12 @@ export class ComposerPortalService {
     });
     track.lyrics = validated;
     track.durationMs = validated.durationMs;
+    if (typeof tuning?.defaultPitchSemitones === 'number') {
+      track.defaultPitchSemitones = tuning.defaultPitchSemitones;
+    }
+    if (typeof tuning?.musicalKey === 'string' && tuning.musicalKey.trim()) {
+      track.musicalKey = tuning.musicalKey.trim();
+    }
     track.updatedAt = new Date().toISOString();
     return track;
   }
@@ -431,6 +447,8 @@ export class ComposerPortalService {
       isOriginal: track.isOriginal,
       durationMs: track.durationMs,
       catalogVersion: track.catalogVersion,
+      defaultPitchSemitones: track.defaultPitchSemitones,
+      musicalKey: track.musicalKey,
       lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
       lyrics: track.lyrics,
       socialLinks: {

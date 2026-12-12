@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import type { KaraokeEngineState } from '@spotke/audio-engine';
-import { PITCH_MAX_SEMITONES, PITCH_MIN_SEMITONES } from '@spotke/shared';
 import type { CachedTrackRecord } from '../storage/db.js';
 import type { StorageDiagnostics } from '../storage/opfs.js';
 
@@ -22,7 +21,6 @@ export interface OperatorDockProps {
   onRestart: () => void;
   onSkip: () => void;
   onChangeVocalGuide: (gain: number) => void;
-  onChangePitch: (semitones: number) => void;
   onAddTrackToQueue: (trackId: string, singerName: string, tableLabel: string) => void;
   onFlushOutbox: () => void;
   onSaveApiUrl: (url: string) => void;
@@ -48,7 +46,6 @@ export function OperatorDock({
   onRestart,
   onSkip,
   onChangeVocalGuide,
-  onChangePitch,
   onAddTrackToQueue,
   onFlushOutbox,
   onSaveApiUrl,
@@ -75,13 +72,13 @@ export function OperatorDock({
   const vocalPct = Math.round(engineState.vocalGuideGain * 100);
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs">
       <div className="flex h-full w-full max-w-md flex-col border-l border-zinc-800 bg-zinc-950 p-6 text-zinc-100 shadow-2xl">
         <div className="flex items-center justify-between border-b border-zinc-800 pb-4">
           <div>
-            <h2 className="text-lg font-extrabold text-white">Painel do Operador / Garçom</h2>
+            <h2 className="text-lg font-extrabold text-white">Bastidores da TV</h2>
             <p className="text-xs text-zinc-400">
-              Controles instantâneos locais (atalho: tecla O)
+              A fila anda sozinha — use apenas em ajustes ou emergência (tecla O)
             </p>
           </div>
           <button
@@ -94,7 +91,7 @@ export function OperatorDock({
         </div>
 
         <div className="mt-5 flex-1 space-y-6 overflow-y-auto pr-1">
-          {/* Transporte */}
+          {/* Transporte de emergência */}
           <section className="space-y-2">
             <h3 className="text-xs font-bold tracking-wider text-zinc-400 uppercase">
               Controle de Reprodução
@@ -114,7 +111,7 @@ export function OperatorDock({
                   onClick={onPlay}
                   className="cursor-pointer rounded-lg bg-emerald-500 px-3 py-2 text-xs font-bold text-zinc-950 hover:bg-emerald-400"
                 >
-                  Tocar
+                  Retomar
                 </button>
               )}
               <button
@@ -129,7 +126,7 @@ export function OperatorDock({
                 onClick={onSkip}
                 className="col-span-2 cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold hover:bg-zinc-800"
               >
-                Pular / Encerrar Faixa
+                Pular Música Atual
               </button>
             </div>
           </section>
@@ -173,52 +170,6 @@ export function OperatorDock({
                 Apoio (75%)
               </button>
             </div>
-          </section>
-
-          {/* Controle de Tom */}
-          <section className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold tracking-wider text-zinc-300 uppercase">
-                Controle de Tom (Semitons)
-              </h3>
-              <span className="text-sm font-bold text-amber-400">
-                {engineState.pitchSemitones > 0
-                  ? `+${engineState.pitchSemitones}`
-                  : engineState.pitchSemitones}{' '}
-                st
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={engineState.pitchSemitones <= PITCH_MIN_SEMITONES}
-                onClick={() => onChangePitch(engineState.pitchSemitones - 1)}
-                className="flex-1 cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 py-2 text-sm font-bold hover:bg-zinc-800 disabled:opacity-40"
-              >
-                -1 Tom
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangePitch(0)}
-                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold hover:bg-zinc-800"
-              >
-                Original (0)
-              </button>
-              <button
-                type="button"
-                disabled={engineState.pitchSemitones >= PITCH_MAX_SEMITONES}
-                onClick={() => onChangePitch(engineState.pitchSemitones + 1)}
-                className="flex-1 cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 py-2 text-sm font-bold hover:bg-zinc-800 disabled:opacity-40"
-              >
-                +1 Tom
-              </button>
-            </div>
-            <p className="text-[11px] text-zinc-400">
-              Motor de tom: <code className="text-zinc-300">{engineState.capabilities.pitchBackend}</code>
-              {!engineState.capabilities.pitchShiftingAvailable &&
-                ' (AudioWorklet indisponível neste ambiente)'}
-            </p>
           </section>
 
           {/* Conexão ao vivo & Pareamento com /bar */}
@@ -285,7 +236,7 @@ export function OperatorDock({
           {/* Adição manual offline */}
           <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
             <h3 className="text-xs font-bold tracking-wider text-zinc-300 uppercase">
-              Adicionar Pedido (Catálogo Local)
+              Adicionar Pedido pelo Balcão
             </h3>
             <div className="grid grid-cols-2 gap-2">
               <input
@@ -347,11 +298,11 @@ export function OperatorDock({
             </h3>
             <p className="text-zinc-400">
               Rede: <strong className="text-zinc-200">{isOnline ? 'Conectado' : 'Offline'}</strong>{' '}
-              · Persistência:{' '}
+              · Armazenamento:{' '}
               <strong className="text-zinc-200">
-                {storageDiagnostics?.persisted ? 'Protegida' : 'Padrão'}
+                {storageDiagnostics?.persisted ? 'Protegido' : 'Padrão'}
               </strong>{' '}
-              ({storageDiagnostics?.backend ?? 'verificando'})
+              ({storageDiagnostics?.backend ?? 'verificando'}) · {catalog.length} faixas em cache
             </p>
             <p className="text-zinc-400">
               Eventos de execução pendentes no Outbox:{' '}

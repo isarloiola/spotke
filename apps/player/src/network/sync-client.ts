@@ -53,6 +53,8 @@ export interface RemoteCatalogManifest {
     isOriginal: boolean;
     durationMs: number;
     catalogVersion: number;
+    defaultPitchSemitones?: number;
+    musicalKey?: string;
     lyrics?: LyricsDocument;
   }>;
 }

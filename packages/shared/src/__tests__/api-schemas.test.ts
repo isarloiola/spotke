@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  authLoginInputSchema,
+  authRegisterInputSchema,
   createTrackInputSchema,
   enqueueTrackInputSchema,
   pairConfirmInputSchema,
@@ -71,6 +73,52 @@ describe('API Zod schemas', () => {
         trackId: '11111111-1111-4111-8111-111111111111',
         singerName: 'Maria',
         pitchSemitones: -2,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      createTrackInputSchema.parse({
+        title: 'Modão Autoral',
+        artistDisplay: 'João da Viola',
+        genre: 'Sertanejo',
+        rawLyricsText: 'Letra completa com mais de dez caracteres',
+        uploadFilename: 'modao.wav',
+        uploadContentType: 'audio/wav',
+        uploadSizeBytes: 5_000_000,
+        defaultPitchSemitones: -1,
+        musicalKey: 'Sol Maior (G)',
+      }).defaultPitchSemitones,
+    ).toBe(-1);
+  });
+
+  it('valida schemas de cadastro e login do Web App mobile', () => {
+    expect(
+      authRegisterInputSchema.safeParse({
+        name: 'Lucas Silva',
+        email: 'lucas@spotke.com.br',
+        password: '123',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      authRegisterInputSchema.safeParse({
+        name: 'Lucas Silva',
+        email: 'lucas@spotke.com.br',
+        password: 'segredo123',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      authLoginInputSchema.safeParse({
+        email: 'email-invalido',
+        password: '123',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      authLoginInputSchema.safeParse({
+        email: 'lucas@spotke.com.br',
+        password: 'segredo123',
       }).success,
     ).toBe(true);
   });

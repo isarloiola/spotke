@@ -2,7 +2,12 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BPS_SCALE, type LyricsDocument } from '@spotke/shared';
+import {
+  BPS_SCALE,
+  PITCH_MAX_SEMITONES,
+  PITCH_MIN_SEMITONES,
+  type LyricsDocument,
+} from '@spotke/shared';
 import { KaraokeLyricsView } from '@spotke/ui';
 
 interface TrackJobView {
@@ -25,6 +30,8 @@ interface ComposerTrackView {
   artistDisplay: string;
   composerHandle: string;
   genre: string;
+  defaultPitchSemitones?: number;
+  musicalKey?: string;
   status: string;
   durationMs: number | null;
   lufsIntegrated: number | null;
@@ -75,13 +82,17 @@ export function ComposerPortalClient() {
   const [artistDisplay, setArtistDisplay] = useState('João da Viola');
   const [composerHandle, setComposerHandle] = useState('@joaodaviola');
   const [genre, setGenre] = useState('Sertanejo / Modão');
+  const [musicalKey, setMusicalKey] = useState('Sol Maior (G)');
+  const [defaultPitchSemitones, setDefaultPitchSemitones] = useState(0);
   const [rawLyricsText, setRawLyricsText] = useState('');
   const [hasSeparateInstrumental, setHasSeparateInstrumental] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
 
-  // Estado da revisão rápida de letra
+  // Estado da revisão rápida de letra e afinação
   const [draftLyrics, setDraftLyrics] = useState<LyricsDocument | null>(null);
+  const [draftMusicalKey, setDraftMusicalKey] = useState('Original (0 st)');
+  const [draftPitchSemitones, setDraftPitchSemitones] = useState(0);
   const [previewTimeMs, setPreviewTimeMs] = useState(0);
   const [previewPlaying, setPreviewPlaying] = useState(false);
 
@@ -117,6 +128,8 @@ export function ComposerPortalClient() {
   useEffect(() => {
     if (selectedTrack) {
       setDraftLyrics(selectedTrack.lyrics);
+      setDraftMusicalKey(selectedTrack.musicalKey ?? 'Original (0 st)');
+      setDraftPitchSemitones(selectedTrack.defaultPitchSemitones ?? 0);
       setPreviewTimeMs(0);
       setPreviewPlaying(false);
     }
@@ -160,6 +173,8 @@ export function ComposerPortalClient() {
           composerHandle,
           genre,
           isOriginal: true,
+          defaultPitchSemitones,
+          musicalKey,
           rawLyricsText,
           uploadFilename: filename,
           uploadContentType: contentType,
@@ -261,7 +276,11 @@ export function ComposerPortalClient() {
     const res = await fetch(`/api/v1/tracks/${selectedTrack.id}/lyrics`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lyrics: draftLyrics }),
+      body: JSON.stringify({
+        lyrics: draftLyrics,
+        defaultPitchSemitones: draftPitchSemitones,
+        musicalKey: draftMusicalKey,
+      }),
     });
     const data = (await res.json()) as { error?: { message?: string } };
     if (!res.ok) {
@@ -445,6 +464,7 @@ export function ComposerPortalClient() {
                   </div>
                   <p className="mt-1 text-xs text-zinc-400">
                     {track.artistDisplay} · {track.genre}
+                    {track.musicalKey ? ` · Tom: ${track.musicalKey}` : ''}
                   </p>
                   {track.lufsIntegrated !== null && (
                     <p className="mt-1 text-[11px] text-zinc-500">
@@ -523,6 +543,44 @@ export function ComposerPortalClient() {
                   onChange={(e) => setGenre(e.target.value)}
                   className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                 />
+                <input
+                  type="text"
+                  placeholder="Tom da música (ex.: Sol Maior (G))"
+                  value={musicalKey}
+                  onChange={(e) => setMusicalKey(e.target.value)}
+                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                />
+                <div className="flex items-center justify-between rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-300">
+                  <span>Ajuste padrão do playback:</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={defaultPitchSemitones <= PITCH_MIN_SEMITONES}
+                      onClick={() =>
+                        setDefaultPitchSemitones((p) => Math.max(PITCH_MIN_SEMITONES, p - 1))
+                      }
+                      className="cursor-pointer rounded border border-zinc-700 px-2 py-0.5 font-bold text-white disabled:opacity-40"
+                    >
+                      -1
+                    </button>
+                    <span className="w-12 text-center font-bold text-amber-400">
+                      {defaultPitchSemitones > 0
+                        ? `+${defaultPitchSemitones}`
+                        : defaultPitchSemitones}{' '}
+                      st
+                    </span>
+                    <button
+                      type="button"
+                      disabled={defaultPitchSemitones >= PITCH_MAX_SEMITONES}
+                      onClick={() =>
+                        setDefaultPitchSemitones((p) => Math.min(PITCH_MAX_SEMITONES, p + 1))
+                      }
+                      className="cursor-pointer rounded border border-zinc-700 px-2 py-0.5 font-bold text-white disabled:opacity-40"
+                    >
+                      +1
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <label className="flex items-center gap-2 text-xs text-zinc-300">
@@ -601,6 +659,54 @@ export function ComposerPortalClient() {
                       <span className="text-xs text-zinc-400">
                         {Math.round(previewTimeMs / 1000)}s / {Math.round(draftLyrics.durationMs / 1000)}s
                       </span>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-zinc-400 uppercase">
+                        Tom oficial definido pelo artista
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ex.: Dó Maior (C), Lá Menor (Am)"
+                        value={draftMusicalKey}
+                        onChange={(e) => setDraftMusicalKey(e.target.value)}
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-zinc-400 uppercase">
+                        Afinação padrão do playback no bar
+                      </label>
+                      <div className="flex items-center justify-between rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs">
+                        <button
+                          type="button"
+                          disabled={draftPitchSemitones <= PITCH_MIN_SEMITONES}
+                          onClick={() =>
+                            setDraftPitchSemitones((p) => Math.max(PITCH_MIN_SEMITONES, p - 1))
+                          }
+                          className="cursor-pointer rounded border border-zinc-700 px-2.5 py-0.5 font-bold text-white disabled:opacity-40"
+                        >
+                          -1 st
+                        </button>
+                        <span className="font-bold text-amber-400">
+                          {draftPitchSemitones > 0
+                            ? `+${draftPitchSemitones}`
+                            : draftPitchSemitones}{' '}
+                          st
+                        </span>
+                        <button
+                          type="button"
+                          disabled={draftPitchSemitones >= PITCH_MAX_SEMITONES}
+                          onClick={() =>
+                            setDraftPitchSemitones((p) => Math.min(PITCH_MAX_SEMITONES, p + 1))
+                          }
+                          className="cursor-pointer rounded border border-zinc-700 px-2.5 py-0.5 font-bold text-white disabled:opacity-40"
+                        >
+                          +1 st
+                        </button>
+                      </div>
                     </div>
                   </div>
 

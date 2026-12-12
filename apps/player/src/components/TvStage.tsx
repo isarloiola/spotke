@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { KaraokeEngineState } from '@spotke/audio-engine';
 import { KaraokeLyricsView, QrCodeSvg } from '@spotke/ui';
 import type {
@@ -6,34 +6,44 @@ import type {
   CachedTrackRecord,
   LocalQueueItem,
 } from '../storage/db.js';
-import type { StorageDiagnostics } from '../storage/opfs.js';
+import { AmbientWallpapers } from './AmbientWallpapers.js';
 
-export type StageMode = 'playing' | 'stories' | 'intermission';
+export type StageMode = 'playing' | 'intro' | 'stories' | 'intermission';
+
+export interface ApplauseBurstVisual {
+  id: string;
+  emoji: string;
+  leftPct: number;
+}
 
 export interface TvStageProps {
   barName: string;
   barSlug: string;
   qrBaseUrl: string | null;
-  isOnline: boolean;
   syncConnected: boolean;
-  isPaired: boolean;
+  audioUnlocked: boolean;
+  isFullscreen: boolean;
   stageMode: StageMode;
   currentItem: LocalQueueItem | null;
   currentTrack: CachedTrackRecord | null;
   lastFinishedTrack: CachedTrackRecord | null;
   lastFinishedSinger: string | null;
-  upcomingQueue: Array<{ item: LocalQueueItem; track: CachedTrackRecord | undefined }>;
+  nextItem: { item: LocalQueueItem; track: CachedTrackRecord | undefined } | null;
   activePromotion: BarPromotionBanner | null;
   engineState: KaraokeEngineState;
-  cachedTracksCount: number;
-  pendingOutboxCount: number;
-  storageDiagnostics: StorageDiagnostics | null;
   applauseCount: number;
-  onStartPlayback: () => void;
+  applauseBursts: ApplauseBurstVisual[];
+  storiesCountdownSec: number;
+  onUnlockStage: () => void;
+  onToggleFullscreen: () => void;
   onToggleOperator: () => void;
-  onTriggerApplause: () => void;
-  onNextFromStories: () => void;
 }
+
+const SMART_QR_MESSAGES = [
+  'Palco aberto! Escaneie e cante agora',
+  'Escolha sua música no celular — começa sozinho!',
+  'Sem baixar app: aponte a câmera e entre na fila',
+] as const;
 
 function formatMs(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -46,303 +56,367 @@ export const TvStage = memo(function TvStage({
   barName,
   barSlug,
   qrBaseUrl,
-  isOnline,
   syncConnected,
-  isPaired,
+  audioUnlocked,
+  isFullscreen,
   stageMode,
   currentItem,
   currentTrack,
   lastFinishedTrack,
   lastFinishedSinger,
-  upcomingQueue,
+  nextItem,
   activePromotion,
   engineState,
-  cachedTracksCount,
-  pendingOutboxCount,
-  storageDiagnostics,
   applauseCount,
-  onStartPlayback,
+  applauseBursts,
+  storiesCountdownSec,
+  onUnlockStage,
+  onToggleFullscreen,
   onToggleOperator,
-  onTriggerApplause,
-  onNextFromStories,
 }: TvStageProps) {
+  const [qrMsgIdx, setQrMsgIdx] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setQrMsgIdx((prev) => (prev + 1) % SMART_QR_MESSAGES.length);
+    }, 9_000);
+    return () => clearInterval(timer);
+  }, []);
+
   const effectiveBase = (qrBaseUrl ?? 'https://app.spotke.com.br').replace(/\/+$/, '');
   const qrUrl = `${effectiveBase}/m/${barSlug}`;
+  const totalDurationMs = engineState.durationMs || currentTrack?.durationMs || 0;
+  const remainingMs = Math.max(0, totalDurationMs - engineState.currentTimeMs);
   const progressPct =
-    engineState.durationMs > 0
-      ? Math.min(100, Math.round((engineState.currentTimeMs / engineState.durationMs) * 1000) / 10)
+    totalDurationMs > 0
+      ? Math.min(100, Math.round((engineState.currentTimeMs / totalDurationMs) * 1000) / 10)
       : 0;
+  const highlightNextSoon = stageMode === 'playing' && Boolean(nextItem) && remainingMs > 0 && remainingMs <= 25_000;
 
   return (
-    <div className="relative flex h-full w-full flex-col justify-between bg-radial from-zinc-900 via-zinc-950 to-black text-zinc-100">
-      {/* Barra superior discreta */}
-      <header className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-950/70 px-6 py-3 backdrop-blur">
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500 text-sm font-black text-zinc-950">
-              SK
-            </span>
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-white">{barName}</h1>
-              <p className="text-xs text-zinc-400">
-                Spotkê Player · Áudio normalizado -14 LUFS · Mic direto na mesa de som
-              </p>
-            </div>
-          </div>
-        </div>
+    <div className="fixed inset-0 h-screen w-screen overflow-hidden bg-black text-zinc-100 select-none">
+      {/* Wallpapers animados rotativos */}
+      <AmbientWallpapers
+        moodSeed={currentTrack ? `${currentTrack.genre}:${currentTrack.trackId}` : barSlug}
+        dimForLyrics={stageMode === 'playing'}
+        applauseCount={applauseCount}
+      />
 
-        <div className="flex items-center gap-2.5 text-xs">
+      {/* Partículas flutuantes de aplausos ao vivo */}
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-20 overflow-hidden">
+        {applauseBursts.map((burst) => (
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium ${
-              syncConnected
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                : isOnline
-                  ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
-                  : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-            }`}
+            key={burst.id}
+            className="animate-float-up-fade absolute bottom-12 text-4xl drop-shadow-lg sm:text-5xl"
+            style={{ left: `${burst.leftPct}%` }}
           >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                syncConnected ? 'bg-emerald-400' : isOnline ? 'bg-sky-400' : 'bg-amber-400'
-              }`}
-            />
-            {syncConnected
-              ? isPaired
-                ? 'Sincronizado (Pareado)'
-                : 'Sincronizado ao vivo'
-              : isOnline
-                ? 'Cache Local (Aguardando servidor)'
-                : 'Modo Offline Ativo'}
+            {burst.emoji}
           </span>
+        ))}
+      </div>
 
-          <span className="rounded-full border border-zinc-800 bg-zinc-900 px-3 py-1 text-zinc-300">
-            Cache {storageDiagnostics?.backend === 'opfs' ? 'OPFS' : 'Local'}: {cachedTracksCount}{' '}
-            faixas
-          </span>
+      {/* Botões discretos de bastidor — visíveis apenas ao passar o mouse no canto superior direito */}
+      <div className="fixed top-4 right-4 z-40 flex items-center gap-2 opacity-0 transition-opacity duration-300 hover:opacity-95 focus-within:opacity-95">
+        <button
+          type="button"
+          onClick={onToggleFullscreen}
+          title="Tela Cheia (F)"
+          className="cursor-pointer rounded-full border border-white/15 bg-black/60 px-3 py-1.5 text-xs font-semibold text-zinc-200 backdrop-blur-md transition hover:border-amber-400"
+        >
+          {isFullscreen ? 'Sair Tela Cheia' : 'Tela Cheia'}
+        </button>
+        <button
+          type="button"
+          onClick={onToggleOperator}
+          title="Bastidores / Operador (O)"
+          className="cursor-pointer rounded-full border border-white/15 bg-black/60 px-3 py-1.5 text-xs font-semibold text-zinc-200 backdrop-blur-md transition hover:border-amber-400"
+        >
+          ⚙
+        </button>
+      </div>
 
-          {applauseCount > 0 && (
-            <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 font-bold text-amber-300">
-              Aplausos: {applauseCount}
-            </span>
-          )}
-
-          {pendingOutboxCount > 0 && (
-            <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-3 py-1 text-sky-300">
-              Outbox pendente: {pendingOutboxCount}
-            </span>
-          )}
-
-          <button
-            type="button"
-            onClick={onToggleOperator}
-            className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 font-semibold text-zinc-100 transition hover:border-amber-500 hover:bg-zinc-700"
-          >
-            Operador (O)
-          </button>
-        </div>
-      </header>
-
-      {/* Área principal 16:9 + QR Code lateral */}
-      <main className="grid flex-1 grid-cols-12 gap-6 overflow-hidden px-8 py-6">
-        <section className="col-span-9 flex flex-col justify-between rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6 shadow-2xl">
-          {stageMode === 'playing' && currentTrack ? (
-            <>
-              <div className="flex items-center justify-between border-b border-zinc-800/70 pb-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-bold tracking-wide text-amber-300 uppercase">
-                      {currentTrack.isOriginal ? 'Música Autoral' : 'Catálogo'}
-                    </span>
-                    <span className="text-xs text-zinc-400">{currentTrack.genre}</span>
-                  </div>
-                  <h2 className="mt-1 text-2xl font-extrabold text-white">
-                    {currentTrack.title}{' '}
-                    <span className="font-medium text-zinc-400">— {currentTrack.artistDisplay}</span>
-                  </h2>
+      {/* Conteúdo principal 100% tela cheia */}
+      <main className="relative z-10 flex h-full w-full flex-col justify-between p-8 sm:p-10">
+        {stageMode === 'playing' && currentTrack ? (
+          <>
+            {/* Topo mínimo: música + cantor com equalizador */}
+            <header className="flex items-center justify-between gap-6">
+              <div className="flex items-center gap-3.5 rounded-2xl border border-white/10 bg-black/45 px-5 py-3 backdrop-blur-md">
+                <div className="flex h-6 items-end gap-1" aria-hidden="true">
+                  <span className="animate-eq-bar h-5 w-1 rounded-full bg-amber-400" />
+                  <span
+                    className="animate-eq-bar h-6 w-1 rounded-full bg-amber-300"
+                    style={{ animationDelay: '-0.25s' }}
+                  />
+                  <span
+                    className="animate-eq-bar h-4 w-1 rounded-full bg-amber-500"
+                    style={{ animationDelay: '-0.5s' }}
+                  />
+                  <span
+                    className="animate-eq-bar h-5 w-1 rounded-full bg-amber-400"
+                    style={{ animationDelay: '-0.15s' }}
+                  />
                 </div>
-
-                <div className="text-right">
-                  <p className="text-xs tracking-wider text-zinc-400 uppercase">Cantando agora</p>
-                  <p className="text-lg font-bold text-amber-400">
-                    {currentItem?.singerName ?? 'Cantor Convidado'}
-                  </p>
-                  <p className="text-xs text-zinc-400">
-                    Tom: {engineState.pitchSemitones > 0 ? `+${engineState.pitchSemitones}` : engineState.pitchSemitones}{' '}
-                    st · Guia: {Math.round(engineState.vocalGuideGain * 100)}%
+                <div>
+                  <h1 className="text-lg font-extrabold tracking-tight text-white sm:text-xl">
+                    {currentTrack.title}
+                  </h1>
+                  <p className="text-xs text-zinc-300 sm:text-sm">
+                    {currentTrack.artistDisplay}
+                    {currentTrack.isOriginal ? ' · Autoral' : ''}
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-1 items-center justify-center">
-                {engineState.status === 'ready' || engineState.status === 'idle' ? (
-                  <div className="flex flex-col items-center gap-4 text-center">
-                    <p className="text-lg text-zinc-300">
-                      Faixa pronta no cache local ({formatMs(currentTrack.durationMs)}).
-                    </p>
-                    <button
-                      type="button"
-                      onClick={onStartPlayback}
-                      className="cursor-pointer rounded-xl bg-amber-500 px-8 py-4 text-xl font-extrabold text-zinc-950 shadow-lg transition hover:bg-amber-400"
-                    >
-                      Iniciar Karaokê Agora
-                    </button>
+              <div className="rounded-2xl border border-amber-400/25 bg-black/45 px-5 py-3 text-right backdrop-blur-md">
+                <p className="text-[11px] font-bold tracking-widest text-amber-300 uppercase">
+                  No palco agora
+                </p>
+                <p className="text-xl font-black text-white sm:text-2xl">
+                  {currentItem?.singerName ?? 'Cantor Convidado'}
+                </p>
+              </div>
+            </header>
+
+            {/* Centro absoluto: Letra sincronizada */}
+            <section className="flex flex-1 items-center justify-center px-4">
+              <KaraokeLyricsView
+                lyrics={currentTrack.lyrics}
+                currentTimeMs={engineState.currentTimeMs}
+              />
+            </section>
+
+            {/* Rodapé inteligente: Promoção + Progresso + A seguir + QR discreto */}
+            <footer className="grid grid-cols-12 items-end gap-5">
+              {/* Promoção flutuante discreta */}
+              <div className="col-span-4">
+                {activePromotion && (
+                  <div className="rounded-2xl border border-white/10 bg-black/50 px-4 py-3 backdrop-blur-md transition-all duration-700">
+                    <span className="text-[10px] font-extrabold tracking-widest text-amber-300 uppercase">
+                      {activePromotion.badge}
+                    </span>
+                    <p className="truncate text-sm font-bold text-white">{activePromotion.title}</p>
+                    <p className="truncate text-xs text-zinc-300">{activePromotion.subtitle}</p>
                   </div>
-                ) : (
-                  <KaraokeLyricsView
-                    lyrics={currentTrack.lyrics}
-                    currentTimeMs={engineState.currentTimeMs}
-                  />
                 )}
               </div>
 
-              <div className="space-y-2 pt-4">
-                <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+              {/* Barra de progresso elegante */}
+              <div className="col-span-4 space-y-1.5 pb-1">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
                   <div
-                    className="h-full bg-amber-500 transition-all duration-100"
+                    className="h-full rounded-full bg-amber-400 transition-all duration-150"
                     style={{ width: `${progressPct}%` }}
                   />
                 </div>
-                <div className="flex items-center justify-between text-xs text-zinc-400">
+                <div className="flex items-center justify-between text-xs font-medium text-zinc-300">
                   <span>{formatMs(engineState.currentTimeMs)}</span>
-                  <span>
-                    Compositor: <strong className="text-zinc-200">{currentTrack.composerHandle}</strong>
+                  <span className="text-zinc-400">
+                    {currentTrack.isOriginal ? currentTrack.composerHandle : barName}
                   </span>
-                  <span>{formatMs(engineState.durationMs || currentTrack.durationMs)}</span>
+                  <span>{formatMs(totalDurationMs)}</span>
                 </div>
               </div>
-            </>
-          ) : stageMode === 'stories' && lastFinishedTrack ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-5 text-center">
-              <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-4 py-1 text-xs font-bold tracking-widest text-amber-300 uppercase">
-                Momento Stories — Obrigado por cantar!
-              </span>
-              <h2 className="text-4xl font-black text-white">
-                {lastFinishedSinger ?? 'Show no palco!'}
-              </h2>
-              <p className="max-w-2xl text-xl text-zinc-300">
-                Você cantou <strong className="text-white">{lastFinishedTrack.title}</strong>,
-                composição de{' '}
-                <strong className="text-amber-400">
-                  {lastFinishedTrack.artistDisplay} ({lastFinishedTrack.composerHandle})
-                </strong>
-                .
-              </p>
 
-              <div className="flex items-center gap-6 rounded-2xl border border-zinc-800 bg-zinc-950/70 px-8 py-5">
-                <div className="text-center">
-                  <p className="text-xs text-zinc-400 uppercase">Aplausos da casa</p>
-                  <p className="text-4xl font-black text-amber-400">{applauseCount}</p>
+              {/* Próxima música + QR compacto */}
+              <div className="col-span-4 flex items-end justify-end gap-3">
+                {nextItem && (
+                  <div
+                    className={`max-w-[230px] rounded-2xl border px-4 py-2.5 backdrop-blur-md transition-all duration-500 ${
+                      highlightNextSoon
+                        ? 'animate-soft-breathe border-amber-400/60 bg-amber-500/20 shadow-lg'
+                        : 'border-white/10 bg-black/50'
+                    }`}
+                  >
+                    <p className="text-[10px] font-extrabold tracking-widest text-amber-300 uppercase">
+                      {highlightNextSoon ? 'Prepare-se! A seguir' : 'A seguir'}
+                    </p>
+                    <p className="truncate text-sm font-bold text-white">
+                      {nextItem.track?.title ?? 'Música na fila'}
+                    </p>
+                    <p className="truncate text-xs text-zinc-300">{nextItem.item.singerName}</p>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2.5 rounded-2xl border border-white/10 bg-black/55 p-2.5 backdrop-blur-md">
+                  <QrCodeSvg value={qrUrl} size={64} title="QR Code para pedir música" />
+                  <div className="hidden pr-1 xl:block">
+                    <p className="text-[10px] font-extrabold tracking-wider text-amber-300 uppercase">
+                      Peça pelo celular
+                    </p>
+                    <p className="max-w-[96px] text-[11px] leading-tight text-zinc-300">
+                      Aponte a câmera e cante!
+                    </p>
+                  </div>
                 </div>
-                <div className="h-12 w-px bg-zinc-800" />
-                <button
-                  type="button"
-                  onClick={onTriggerApplause}
-                  className="cursor-pointer rounded-xl border border-amber-500/50 bg-amber-500/20 px-5 py-3 text-sm font-bold text-amber-200 transition hover:bg-amber-500/30"
-                >
-                  + Aplaudir
-                </button>
-                <button
-                  type="button"
-                  onClick={onNextFromStories}
-                  className="cursor-pointer rounded-xl bg-white px-5 py-3 text-sm font-bold text-zinc-950 transition hover:bg-zinc-200"
-                >
-                  Chamar Próxima Música
-                </button>
               </div>
+            </footer>
+          </>
+        ) : stageMode === 'intro' && currentItem && currentTrack ? (
+          <div className="flex flex-1 flex-col items-center justify-center text-center">
+            <span className="animate-soft-breathe rounded-full border border-amber-400/40 bg-amber-500/20 px-5 py-1.5 text-sm font-black tracking-widest text-amber-300 uppercase">
+              Subindo ao palco agora
+            </span>
+            <h2 className="mt-6 text-5xl font-black tracking-tight text-white drop-shadow-xl sm:text-7xl">
+              {currentItem.singerName}
+            </h2>
+            {currentItem.tableLabel && (
+              <p className="mt-2 text-xl font-bold text-amber-300">{currentItem.tableLabel}</p>
+            )}
+            <div className="mt-8 rounded-3xl border border-white/15 bg-black/45 px-10 py-6 backdrop-blur-md">
+              <p className="text-3xl font-extrabold text-white sm:text-4xl">{currentTrack.title}</p>
+              <p className="mt-1 text-lg text-zinc-300">{currentTrack.artistDisplay}</p>
             </div>
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-5 text-center">
-              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-4 py-1 text-xs font-bold tracking-widest text-emerald-300 uppercase">
-                {activePromotion?.badge ?? 'Spotkê Karaokê'}
-              </span>
-              <h2 className="max-w-3xl text-5xl font-black tracking-tight text-white">
-                {activePromotion?.title ?? 'Peça sua música pelo QR Code!'}
-              </h2>
-              <p className="max-w-2xl text-xl text-zinc-300">
-                {activePromotion?.subtitle ??
-                  'Escaneie o código ao lado com a câmera do celular — sem baixar aplicativo.'}
-              </p>
-              {currentTrack ? (
-                <button
-                  type="button"
-                  onClick={onStartPlayback}
-                  className="mt-2 cursor-pointer rounded-xl bg-amber-500 px-8 py-4 text-lg font-extrabold text-zinc-950 shadow-lg transition hover:bg-amber-400"
-                >
-                  Tocar Próxima da Fila: {currentTrack.title}
-                </button>
+            <p className="mt-6 text-sm font-semibold tracking-wider text-zinc-400 uppercase">
+              Solte a voz — começando automaticamente...
+            </p>
+          </div>
+        ) : stageMode === 'stories' && lastFinishedTrack ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-6 text-center">
+            <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-5 py-1.5 text-xs font-black tracking-widest text-emerald-300 uppercase">
+              Show no palco!
+            </span>
+            <h2 className="text-5xl font-black text-white sm:text-7xl">
+              {lastFinishedSinger ?? 'Mandou muito bem!'}
+            </h2>
+            <p className="max-w-3xl text-2xl text-zinc-200">
+              Cantou <strong className="text-white">{lastFinishedTrack.title}</strong>
+              {lastFinishedTrack.isOriginal ? (
+                <>
+                  {' '}
+                  · Obra autoral de{' '}
+                  <strong className="text-amber-300">
+                    {lastFinishedTrack.artistDisplay} ({lastFinishedTrack.composerHandle})
+                  </strong>
+                </>
               ) : (
-                <button
-                  type="button"
-                  onClick={onToggleOperator}
-                  className="mt-2 cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-6 py-3 text-sm font-semibold text-zinc-100 hover:border-amber-500"
-                >
-                  Fila vazia — Abrir Painel do Operador (O)
-                </button>
+                <> · {lastFinishedTrack.artistDisplay}</>
               )}
-            </div>
-          )}
-        </section>
-
-        {/* Coluna lateral direita: QR Code da mesa + Banner do bar */}
-        <aside className="col-span-3 flex flex-col justify-between gap-4">
-          <div className="flex flex-col items-center rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-center">
-            <span className="text-xs font-bold tracking-widest text-amber-400 uppercase">
-              Entre na fila sem app
-            </span>
-            <p className="mt-1 text-sm font-semibold text-white">Escaneie o QR Code na mesa</p>
-            <div className="my-4">
-              <QrCodeSvg value={qrUrl} size={152} title={`QR Code do ${barName}`} />
-            </div>
-            <p className="text-xs break-all text-zinc-400">{qrUrl}</p>
-          </div>
-
-          <div className="flex-1 rounded-2xl border border-amber-500/25 bg-gradient-to-br from-amber-500/15 to-zinc-900 p-5">
-            <span className="text-[11px] font-bold tracking-widest text-amber-300 uppercase">
-              {activePromotion?.badge ?? 'Promoção do Bar'}
-            </span>
-            <h3 className="mt-2 text-lg font-extrabold text-white">
-              {activePromotion?.title ?? 'Double Chopp'}
-            </h3>
-            <p className="mt-1 text-sm text-zinc-300">
-              {activePromotion?.subtitle ?? 'Aproveite o melhor da noite cantando no Spotkê.'}
             </p>
-            <p className="mt-4 border-t border-zinc-800 pt-3 text-[11px] text-zinc-400">
-              É compositor? Cadastre sua música em spotke.com.br e receba royalties.
-            </p>
+
+            <div className="flex items-center gap-8 rounded-3xl border border-white/15 bg-black/50 px-10 py-6 backdrop-blur-md">
+              <div>
+                <p className="text-xs font-bold tracking-wider text-zinc-400 uppercase">
+                  Aplausos ao vivo
+                </p>
+                <p className="mt-1 text-5xl font-black text-amber-400">{applauseCount}</p>
+              </div>
+              <div className="h-14 w-px bg-white/15" />
+              <div className="text-left">
+                <p className="text-xs font-bold tracking-wider text-zinc-400 uppercase">
+                  {nextItem ? 'Próxima música em' : 'Voltando para promoções em'}
+                </p>
+                <p className="mt-1 text-4xl font-black text-white">{storiesCountdownSec}s</p>
+                {nextItem && (
+                  <p className="mt-1 text-sm text-amber-300">
+                    {nextItem.item.singerName} — {nextItem.track?.title ?? 'Na sequência'}
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
-        </aside>
+        ) : (
+          /* Modo Espera / Showcase de Promoções + QR Code vivo */
+          <>
+            <header className="flex items-center justify-between">
+              <div className="flex items-center gap-3 rounded-full border border-white/10 bg-black/40 px-4 py-2 backdrop-blur-md">
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    syncConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+                <span className="text-sm font-extrabold tracking-tight text-white">{barName}</span>
+              </div>
+
+              {nextItem && (
+                <div className="rounded-full border border-amber-400/30 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-200 backdrop-blur-md">
+                  Na fila: {nextItem.item.singerName} · {nextItem.track?.title ?? 'Música'}
+                </div>
+              )}
+            </header>
+
+            <section className="grid flex-1 grid-cols-12 items-center gap-8 py-4">
+              {/* Showcase principal de promoções da casa */}
+              <div className="col-span-12 lg:col-span-7">
+                {activePromotion ? (
+                  <div
+                    key={activePromotion.id}
+                    className="relative overflow-hidden rounded-[2rem] border border-white/15 bg-black/45 p-10 shadow-2xl backdrop-blur-xl transition-all duration-700"
+                  >
+                    <span className="inline-flex rounded-full bg-amber-500 px-4 py-1 text-xs font-black tracking-widest text-zinc-950 uppercase">
+                      {activePromotion.badge}
+                    </span>
+                    <h2 className="mt-6 text-4xl leading-tight font-black text-white sm:text-6xl">
+                      {activePromotion.title}
+                    </h2>
+                    <p className="mt-4 max-w-2xl text-xl text-zinc-200 sm:text-2xl">
+                      {activePromotion.subtitle}
+                    </p>
+                    <div className="mt-8 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                      <div
+                        key={`prog-${activePromotion.id}`}
+                        className="animate-promo-progress h-full bg-amber-400"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-[2rem] border border-white/15 bg-black/45 p-10 backdrop-blur-xl">
+                    <h2 className="text-5xl font-black text-white">Palco Aberto Spotkê</h2>
+                    <p className="mt-3 text-xl text-zinc-300">
+                      Escolha sua música pelo celular — quando chegar sua vez, a TV começa sozinha.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Card vivo do QR Code */}
+              <div className="col-span-12 flex justify-center lg:col-span-5">
+                <div className="animate-soft-breathe flex flex-col items-center gap-5 rounded-[2rem] border border-white/15 bg-black/55 p-8 text-center shadow-2xl backdrop-blur-xl">
+                  <QrCodeSvg value={qrUrl} size={230} title="Escaneie para cantar" />
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-black tracking-widest text-amber-300 uppercase">
+                      Karaokê da Mesa
+                    </p>
+                    <p className="max-w-xs text-xl font-extrabold text-white transition-all duration-500">
+                      {SMART_QR_MESSAGES[qrMsgIdx]}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <footer className="flex items-center justify-between text-xs text-zinc-400">
+              <span>{barName} · Karaokê Autônomo</span>
+              <span>Áudio pronto · Peça pelo QR Code a qualquer momento</span>
+            </footer>
+          </>
+        )}
       </main>
 
-      {/* Rodapé: Próximos da fila */}
-      <footer className="flex items-center justify-between border-t border-zinc-800/80 bg-zinc-950/90 px-8 py-3">
-        <div className="flex items-center gap-4 overflow-hidden">
-          <span className="shrink-0 text-xs font-bold tracking-widest text-zinc-400 uppercase">
-            Próximos na fila:
-          </span>
-          {upcomingQueue.length === 0 ? (
-            <span className="text-sm text-zinc-500">Nenhum pedido aguardando na fila.</span>
-          ) : (
-            <div className="flex items-center gap-3 overflow-hidden">
-              {upcomingQueue.slice(0, 4).map(({ item, track }, idx) => (
-                <div
-                  key={item.id}
-                  className="flex shrink-0 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-sm"
-                >
-                  <span className="font-bold text-amber-400">#{idx + 1}</span>
-                  <span className="font-semibold text-white">
-                    {track?.title ?? 'Faixa em cache'}
-                  </span>
-                  <span className="text-xs text-zinc-400">({item.singerName})</span>
-                </div>
-              ))}
-            </div>
-          )}
+      {/* Overlay inicial de 1 toque para liberar áudio + entrar em tela cheia */}
+      {!audioUnlocked && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-md">
+          <div className="flex max-w-lg flex-col items-center gap-5 rounded-[2rem] border border-amber-400/30 bg-zinc-950/85 p-10 text-center shadow-2xl">
+            <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-4 py-1 text-xs font-black tracking-widest text-amber-300 uppercase">
+              {barName}
+            </span>
+            <h2 className="text-3xl font-black text-white sm:text-4xl">
+              Palco pronto para a noite
+            </h2>
+            <p className="text-sm text-zinc-300">
+              Um toque ativa o som e coloca a TV em tela cheia. Depois disso, as músicas iniciam e
+              avançam sozinhas conforme os pedidos das mesas.
+            </p>
+            <button
+              type="button"
+              onClick={onUnlockStage}
+              className="w-full cursor-pointer rounded-2xl bg-amber-500 px-8 py-4 text-lg font-black text-zinc-950 shadow-xl transition hover:bg-amber-400 active:scale-95"
+            >
+              Abrir Palco em Tela Cheia
+            </button>
+          </div>
         </div>
-
-        <span className="shrink-0 text-xs text-zinc-500">
-          Leve o Spotkê para o seu bar · spotke.com.br
-        </span>
-      </footer>
+      )}
     </div>
   );
 });

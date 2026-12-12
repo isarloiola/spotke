@@ -32,6 +32,13 @@ export const createTrackInputSchema = z.object({
     .positive()
     .max(150 * 1024 * 1024, 'Arquivo excede o limite de 150 MB'),
   hasSeparateInstrumental: z.boolean().default(false),
+  defaultPitchSemitones: z
+    .number()
+    .int()
+    .min(PITCH_MIN_SEMITONES)
+    .max(PITCH_MAX_SEMITONES)
+    .default(0),
+  musicalKey: z.string().trim().max(24).optional(),
 });
 
 export const trackSplitInputSchema = z
@@ -90,6 +97,24 @@ export const publishTrackInputSchema = z
 
 export const updateLyricsInputSchema = z.object({
   lyrics: lyricsDocumentSchema,
+  defaultPitchSemitones: z
+    .number()
+    .int()
+    .min(PITCH_MIN_SEMITONES)
+    .max(PITCH_MAX_SEMITONES)
+    .optional(),
+  musicalKey: z.string().trim().max(24).optional(),
+});
+
+export const authRegisterInputSchema = z.object({
+  name: z.string().trim().min(2, 'Informe seu nome com ao menos 2 caracteres').max(60),
+  email: z.string().trim().email('E-mail inválido').max(120),
+  password: z.string().min(6, 'A senha deve ter ao menos 6 caracteres').max(72),
+});
+
+export const authLoginInputSchema = z.object({
+  email: z.string().trim().email('E-mail inválido').max(120),
+  password: z.string().min(1, 'Informe sua senha').max(72),
 });
 
 export const requestPayoutInputSchema = z.object({
@@ -178,7 +203,7 @@ export const audioPipelineWebhookSchema = z.object({
   errorMessage: z.string().max(2000).optional(),
 });
 
-export type CreateTrackInput = z.infer<typeof createTrackInputSchema>;
+export type CreateTrackInput = z.input<typeof createTrackInputSchema>;
 export type TrackSplitInput = z.infer<typeof trackSplitInputSchema>;
 export type PublishTrackInput = z.infer<typeof publishTrackInputSchema>;
 export type UpdateLyricsInput = z.infer<typeof updateLyricsInputSchema>;
@@ -192,3 +217,5 @@ export type EnqueueTrackInput = z.infer<typeof enqueueTrackInputSchema>;
 export type ApplauseInput = z.infer<typeof applauseInputSchema>;
 export type EngagementClickInput = z.infer<typeof engagementClickInputSchema>;
 export type AudioPipelineWebhookPayload = z.infer<typeof audioPipelineWebhookSchema>;
+export type AuthRegisterInput = z.infer<typeof authRegisterInputSchema>;
+export type AuthLoginInput = z.infer<typeof authLoginInputSchema>;

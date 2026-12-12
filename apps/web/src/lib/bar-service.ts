@@ -171,6 +171,8 @@ export class BarOperationsService {
         isOriginal: true,
         durationMs: 144_000,
         catalogVersion: 2,
+        defaultPitchSemitones: 0,
+        musicalKey: 'Sol Maior (G)',
         lyricsSnippet:
           'Quinta feira chegou e o bar ja abriu canta comigo que hoje a noite e nossa',
         socialLinks: {
@@ -188,6 +190,8 @@ export class BarOperationsService {
         isOriginal: true,
         durationMs: 32_000,
         catalogVersion: 2,
+        defaultPitchSemitones: 0,
+        musicalKey: 'Ré Maior (D)',
         lyricsSnippet: 'Na roda de samba o sorriso aparece bate na palma da mao',
         socialLinks: {
           instagram: 'https://instagram.com/marinaribeiro',
@@ -203,6 +207,8 @@ export class BarOperationsService {
         isOriginal: true,
         durationMs: 34_000,
         catalogVersion: 2,
+        defaultPitchSemitones: 0,
+        musicalKey: 'Lá Menor (Am)',
         lyricsSnippet: 'Luz da cidade acende o refrao na madrugada',
         socialLinks: {
           instagram: 'https://instagram.com/bandaestradareal',
@@ -218,6 +224,8 @@ export class BarOperationsService {
         isOriginal: false,
         durationMs: 30_000,
         catalogVersion: 2,
+        defaultPitchSemitones: 0,
+        musicalKey: 'Dó Maior (C)',
         lyricsSnippet: 'Minha vida era um palco iluminado',
         socialLinks: {},
       },
@@ -322,6 +330,8 @@ export class BarOperationsService {
         isOriginal: t.isOriginal,
         durationMs: t.durationMs,
         catalogVersion: t.catalogVersion,
+        defaultPitchSemitones: t.defaultPitchSemitones ?? 0,
+        musicalKey: t.musicalKey,
         lyrics: t.lyrics,
         instrumentalKey: `tracks/${t.trackId}/instrumental.m4a`,
         vocalsKey: `tracks/${t.trackId}/vocals.m4a`,
@@ -345,6 +355,8 @@ export class BarOperationsService {
       const full = this.tracks.get(item.trackId);
       return {
         ...item,
+        defaultPitchSemitones: full?.defaultPitchSemitones ?? 0,
+        musicalKey: full?.musicalKey,
         composerHandle: full?.composerHandle ?? '',
         socialLinks: full?.socialLinks ?? {},
       };
@@ -401,6 +413,21 @@ export class BarOperationsService {
       lastCompleted: recentlyCompleted,
       myActiveRequestsCount: myItems.length,
     };
+  }
+
+  private promoteNextIfIdle(barId: string): QueueItemRecord | null {
+    const alreadyPlaying = this.queue.find(
+      (q) => q.barId === barId && q.status === 'playing',
+    );
+    if (alreadyPlaying) return alreadyPlaying;
+
+    const nextQueued = this.queue
+      .filter((q) => q.barId === barId && q.status === 'queued')
+      .sort((a, b) => a.position - b.position)[0];
+
+    if (!nextQueued) return null;
+    nextQueued.status = 'playing';
+    return nextQueued;
   }
 
   async enqueueFromMesa(
@@ -460,13 +487,17 @@ export class BarOperationsService {
       guestSessionId,
       singerName: input.singerName,
       tableLabel: input.tableLabel,
-      pitchSemitones: input.pitchSemitones,
+      pitchSemitones: track.defaultPitchSemitones ?? 0,
       status: bar.moderationMode ? 'pending_approval' : 'queued',
       position: maxPos + 1,
       createdAt: new Date().toISOString(),
     };
 
     this.queue.push(item);
+
+    if (!bar.moderationMode) {
+      this.promoteNextIfIdle(bar.id);
+    }
 
     await this.broadcaster.publish(bar.id, 'queue.updated', {
       action: 'enqueued',
@@ -486,10 +517,11 @@ export class BarOperationsService {
     switch (action) {
       case 'approve':
         item.status = 'queued';
+        this.promoteNextIfIdle(item.barId);
         break;
       case 'start_playing':
         for (const existing of this.queue) {
-          if (existing.barId === item.barId && existing.status === 'playing') {
+          if (existing.id !== item.id && existing.barId === item.barId && existing.status === 'playing') {
             existing.status = 'completed';
           }
         }
@@ -497,12 +529,15 @@ export class BarOperationsService {
         break;
       case 'complete':
         item.status = 'completed';
+        this.promoteNextIfIdle(item.barId);
         break;
       case 'skip':
         item.status = 'skipped';
+        this.promoteNextIfIdle(item.barId);
         break;
       case 'cancel':
         item.status = 'canceled';
+        this.promoteNextIfIdle(item.barId);
         break;
       case 'move_up': {
         const siblings = this.queue
