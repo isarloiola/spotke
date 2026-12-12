@@ -18,6 +18,7 @@ spotke/
 ├── README.md                 # Visão geral e guia de colaboração do projeto
 └── docs/
     ├── arquitetura.md          # Arquitetura técnica, stack, modelo de dados e escalabilidade
+    ├── deploy-e-operacao.md    # Passo a passo de deploy, monitoramento e checklist Go-Live
     ├── plano-de-negocio.md     # Plano estratégico, riscos, aquisição e roadmap do Spotkê
     └── sprints.md              # Metodologia Sprint, DoD e backlog pronto para /goal
 ```

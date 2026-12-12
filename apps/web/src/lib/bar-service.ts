@@ -278,6 +278,49 @@ export class BarOperationsService {
     this.tracks.set(track.trackId, track);
   }
 
+  /**
+   * Retorna todas as TVs pareadas na plataforma (usado para monitoramento operacional).
+   */
+  listAllDevices(): Array<Omit<BarDeviceRecord, 'deviceTokenHash'> & { barName: string }> {
+    return Array.from(this.devices.values()).map(({ deviceTokenHash: _hidden, ...safe }) => ({
+      ...safe,
+      barName: this.bars.get(safe.barId)?.name ?? safe.barId,
+    }));
+  }
+
+  /**
+   * Gera manifesto delta cacheável na CDN para reduzir carga em picos (19h).
+   */
+  getPublicCatalogManifest(sinceVersion = 0) {
+    const allTracks = Array.from(this.tracks.values());
+    const delta = allTracks.filter((t) => t.catalogVersion > sinceVersion);
+    const latestCatalogVersion = allTracks.reduce(
+      (max, t) => Math.max(max, t.catalogVersion),
+      0,
+    );
+    const etag = `"spotke-manifest-v${latestCatalogVersion}-n${allTracks.length}"`;
+
+    return {
+      schemaVersion: 1,
+      sinceVersion,
+      latestCatalogVersion,
+      recommendedSyncJitterMaxSec: 180,
+      etag,
+      tracks: delta.map((t) => ({
+        trackId: t.trackId,
+        title: t.title,
+        artistDisplay: t.artistDisplay,
+        genre: t.genre,
+        isOriginal: t.isOriginal,
+        durationMs: t.durationMs,
+        catalogVersion: t.catalogVersion,
+        instrumentalKey: `tracks/${t.trackId}/instrumental.m4a`,
+        vocalsKey: `tracks/${t.trackId}/vocals.m4a`,
+        lyricsKey: `tracks/${t.trackId}/lyrics.json`,
+      })),
+    };
+  }
+
   async searchCatalog(barSlug: string, query: CatalogSearchQuery) {
     const bar = this.getBarBySlug(barSlug);
     const result = await this.searchProvider.search({

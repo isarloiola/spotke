@@ -1,6 +1,11 @@
 import { catalogSearchQuerySchema } from '@spotke/shared';
 import { getBarOperationsService } from '@/lib/bar-service';
 import { handleApiError, jsonOk } from '@/lib/http';
+import {
+  getClientRateLimitKey,
+  getMesaRateLimiter,
+  rateLimitExceededResponse,
+} from '@/lib/rate-limiter';
 
 export async function GET(
   request: Request,
@@ -8,6 +13,15 @@ export async function GET(
 ) {
   try {
     const { barSlug } = await context.params;
+    const rateDecision = getMesaRateLimiter().consume(
+      getClientRateLimitKey(request, `catalog:${barSlug}`),
+      60,
+      60_000,
+    );
+    if (!rateDecision.allowed) {
+      return rateLimitExceededResponse(rateDecision);
+    }
+
     const url = new URL(request.url);
     const query = catalogSearchQuerySchema.parse({
       q: url.searchParams.get('q') ?? undefined,

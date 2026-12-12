@@ -7,6 +7,11 @@ import {
   verifySignedGuestToken,
 } from '@/lib/guest-session';
 import { handleApiError, jsonCreated, jsonOk } from '@/lib/http';
+import {
+  getClientRateLimitKey,
+  getMesaRateLimiter,
+  rateLimitExceededResponse,
+} from '@/lib/rate-limiter';
 
 export async function GET(
   _request: Request,
@@ -31,6 +36,15 @@ export async function POST(
 ) {
   try {
     const { barSlug } = await context.params;
+    const rateDecision = getMesaRateLimiter().consume(
+      getClientRateLimitKey(request, `queue:${barSlug}`),
+      12,
+      60_000,
+    );
+    if (!rateDecision.allowed) {
+      return rateLimitExceededResponse(rateDecision);
+    }
+
     const body = await request.json();
     const input = enqueueTrackInputSchema.parse(body);
 

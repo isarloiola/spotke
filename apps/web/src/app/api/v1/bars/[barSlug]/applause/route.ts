@@ -1,6 +1,11 @@
 import { applauseInputSchema } from '@spotke/shared';
 import { getBarOperationsService } from '@/lib/bar-service';
 import { handleApiError, jsonOk } from '@/lib/http';
+import {
+  getClientRateLimitKey,
+  getMesaRateLimiter,
+  rateLimitExceededResponse,
+} from '@/lib/rate-limiter';
 
 export async function POST(
   request: Request,
@@ -8,6 +13,15 @@ export async function POST(
 ) {
   try {
     const { barSlug } = await context.params;
+    const rateDecision = getMesaRateLimiter().consume(
+      getClientRateLimitKey(request, `applause:${barSlug}`),
+      30,
+      60_000,
+    );
+    if (!rateDecision.allowed) {
+      return rateLimitExceededResponse(rateDecision);
+    }
+
     const body = await request.json();
     const input = applauseInputSchema.parse(body);
 

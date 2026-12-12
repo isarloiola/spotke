@@ -64,6 +64,36 @@ export async function sendPlayerHeartbeat(
   return res.json();
 }
 
+export const DEFAULT_SYNC_INTERVAL_MS = 15 * 60 * 1000;
+export const DEFAULT_SYNC_JITTER_MAX_MS = 180 * 1000;
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 60 * 1000;
+export const DEFAULT_HEARTBEAT_JITTER_MAX_MS = 15 * 1000;
+
+/**
+ * Soma um atraso aleatório controlado (jitter) ao intervalo base para impedir
+ * que milhares de TV Boxes sincronizem exatamente no mesmo segundo às 19h.
+ */
+export function computeJitteredIntervalMs(
+  baseIntervalMs: number,
+  maxJitterMs: number,
+  randomFn: () => number = Math.random,
+): number {
+  const safeBase = Math.max(1_000, baseIntervalMs);
+  const safeMaxJitter = Math.max(0, maxJitterMs);
+  const r = Math.max(0, Math.min(0.999999, randomFn()));
+  return Math.round(safeBase + r * safeMaxJitter);
+}
+
+export async function fetchPublicCatalogManifest(apiBaseUrl: string, sinceVersion = 0) {
+  const res = await fetch(
+    `${apiBaseUrl.replace(/\/+$/, '')}/api/v1/catalog/manifest?since=${sinceVersion}`,
+  );
+  if (!res.ok) {
+    throw new Error(`Falha ao buscar manifesto CDN (${res.status}).`);
+  }
+  return res.json();
+}
+
 export async function sendPlayEventsBatch(
   config: PlayerSyncConfig,
   events: PlayEventInput[],
