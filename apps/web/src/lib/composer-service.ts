@@ -432,6 +432,7 @@ export class ComposerPortalService {
       durationMs: track.durationMs,
       catalogVersion: track.catalogVersion,
       lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
+      lyrics: track.lyrics,
       socialLinks: {
         instagram: `https://instagram.com/${track.composerHandle.replace(/^@/, '')}`,
       },

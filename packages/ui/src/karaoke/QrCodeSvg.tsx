@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import QRCode from 'qrcode';
 
 export interface QrCodeSvgProps {
@@ -9,9 +9,9 @@ export interface QrCodeSvgProps {
 }
 
 /**
- * Gera QR Code vetorial SVG 100% localmente (sem chamadas externas, pronto para modo offline).
+ * Gera QR Code vetorial SVG 100% localmente (memoizado para evitar re-renders durante a letra).
  */
-export function QrCodeSvg({
+export const QrCodeSvg = memo(function QrCodeSvg({
   value,
   size = 128,
   className = '',
@@ -55,4 +55,4 @@ export function QrCodeSvg({
       <path d={svgData.pathData} fill="#09090b" />
     </svg>
   );
-}
+});

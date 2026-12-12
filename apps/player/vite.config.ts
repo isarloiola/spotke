@@ -4,6 +4,16 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          'audio-engine': ['@spotke/audio-engine'],
+        },
+      },
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),

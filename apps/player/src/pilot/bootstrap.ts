@@ -8,6 +8,8 @@ import {
 } from '../storage/db.js';
 import { hasStemMedia, saveStemMedia } from '../storage/opfs.js';
 
+export const CURRENT_PILOT_SEED_VERSION = 2;
+
 export interface PilotBootstrapResult {
   config: PlayerConfigState;
   catalog: CachedTrackRecord[];
@@ -38,23 +40,27 @@ const DEFAULT_CONFIG: PlayerConfigState = {
   barSlug: 'bar-piloto',
   paired: true,
   pilotSeeded: true,
+  pilotSeedVersion: CURRENT_PILOT_SEED_VERSION,
 };
 
 /**
- * Inicializa o armazenamento local (IndexedDB + OPFS) com as faixas demo sintetizadas
- * e banners do bar para que o player funcione 100% offline desde a primeira abertura.
+ * Inicializa o armazenamento local (IndexedDB + OPFS) com a música completa (2m24s)
+ * e todas as 4 faixas do catálogo piloto para funcionar instantaneamente offline ou conectado.
  */
 export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
   const db = await getPlayerDb();
   const existingConfig = await db.get('player_state', 'config');
 
-  if (!existingConfig?.pilotSeeded) {
+  if (!existingConfig?.pilotSeeded || (existingConfig.pilotSeedVersion ?? 1) < CURRENT_PILOT_SEED_VERSION) {
     const demos = buildDemoPilotTracks();
     const nowIso = new Date().toISOString();
 
     for (const demo of demos) {
-      const alreadyHasStems = await hasStemMedia(demo.trackId);
-      if (!alreadyHasStems) {
+      // Atualiza sempre os stems na versão nova para incluir a música completa de 2m24s.
+      const needsWrite =
+        (existingConfig?.pilotSeedVersion ?? 1) < CURRENT_PILOT_SEED_VERSION ||
+        !(await hasStemMedia(demo.trackId));
+      if (needsWrite) {
         await saveStemMedia(demo.trackId, 'instrumental', demo.instrumentalWav);
         await saveStemMedia(demo.trackId, 'vocals', demo.vocalsWav);
       }
@@ -73,8 +79,11 @@ export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
       });
     }
 
-    for (const promo of DEFAULT_PROMOTIONS) {
-      await db.put('promotions', promo);
+    const existingPromos = await db.getAll('promotions');
+    if (existingPromos.length === 0) {
+      for (const promo of DEFAULT_PROMOTIONS) {
+        await db.put('promotions', promo);
+      }
     }
 
     const existingQueue = await db.getAll('queue');
@@ -97,7 +106,11 @@ export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
       });
     }
 
-    await db.put('player_state', DEFAULT_CONFIG);
+    await db.put('player_state', {
+      ...(existingConfig ?? DEFAULT_CONFIG),
+      pilotSeeded: true,
+      pilotSeedVersion: CURRENT_PILOT_SEED_VERSION,
+    });
   }
 
   const [config, catalog, queueRaw, promotions] = await Promise.all([

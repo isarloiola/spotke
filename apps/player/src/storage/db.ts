@@ -45,6 +45,7 @@ export interface PlayerConfigState {
   barSlug: string;
   paired: boolean;
   pilotSeeded: boolean;
+  pilotSeedVersion?: number;
 }
 
 export interface MediaBlobRecord {

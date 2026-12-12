@@ -7,6 +7,10 @@ import type { StorageDiagnostics } from '../storage/opfs.js';
 export interface OperatorDockProps {
   open: boolean;
   isOnline: boolean;
+  syncConnected: boolean;
+  isPaired: boolean;
+  apiBaseUrl: string;
+  pairingCode: string | null;
   engineState: KaraokeEngineState;
   catalog: CachedTrackRecord[];
   storageDiagnostics: StorageDiagnostics | null;
@@ -21,11 +25,18 @@ export interface OperatorDockProps {
   onChangePitch: (semitones: number) => void;
   onAddTrackToQueue: (trackId: string, singerName: string, tableLabel: string) => void;
   onFlushOutbox: () => void;
+  onSaveApiUrl: (url: string) => void;
+  onStartPairing: () => void;
+  onUnpairDevice: () => void;
 }
 
 export function OperatorDock({
   open,
   isOnline,
+  syncConnected,
+  isPaired,
+  apiBaseUrl,
+  pairingCode,
   engineState,
   catalog,
   storageDiagnostics,
@@ -40,10 +51,14 @@ export function OperatorDock({
   onChangePitch,
   onAddTrackToQueue,
   onFlushOutbox,
+  onSaveApiUrl,
+  onStartPairing,
+  onUnpairDevice,
 }: OperatorDockProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [singerName, setSingerName] = useState('');
   const [tableLabel, setTableLabel] = useState('Mesa 01');
+  const [apiUrlInput, setApiUrlInput] = useState(apiBaseUrl);
 
   if (!open) return null;
 
@@ -206,10 +221,71 @@ export function OperatorDock({
             </p>
           </section>
 
+          {/* Conexão ao vivo & Pareamento com /bar */}
+          <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold tracking-wider text-zinc-300 uppercase">
+                Conexão &amp; Pareamento do Bar
+              </h3>
+              <span className={syncConnected ? 'font-bold text-emerald-400' : 'text-amber-400'}>
+                {syncConnected ? 'Ao vivo' : 'Offline'}
+              </span>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="url"
+                placeholder="http://localhost:3000"
+                value={apiUrlInput}
+                onChange={(e) => setApiUrlInput(e.target.value)}
+                className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={() => onSaveApiUrl(apiUrlInput)}
+                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-semibold hover:border-amber-500"
+              >
+                Conectar
+              </button>
+            </div>
+
+            {isPaired ? (
+              <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+                <span className="font-semibold text-emerald-300">
+                  TV pareada (Heartbeat + Outbox ativos)
+                </span>
+                <button
+                  type="button"
+                  onClick={onUnpairDevice}
+                  className="cursor-pointer text-[11px] text-zinc-400 underline"
+                >
+                  Desvincular
+                </button>
+              </div>
+            ) : pairingCode ? (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-center">
+                <p className="text-[11px] text-amber-200">
+                  Digite este código em <strong>/bar → Parear TV Box</strong>:
+                </p>
+                <p className="mt-1 text-2xl font-black tracking-[0.25em] text-amber-400">
+                  {pairingCode}
+                </p>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onStartPairing}
+                className="w-full cursor-pointer rounded-lg bg-sky-500 py-2 font-extrabold text-zinc-950 hover:bg-sky-400"
+              >
+                Gerar Código de Pareamento (6 dígitos)
+              </button>
+            )}
+          </section>
+
           {/* Adição manual offline */}
           <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
             <h3 className="text-xs font-bold tracking-wider text-zinc-300 uppercase">
-              Adicionar Pedido Offline (Catálogo Local)
+              Adicionar Pedido (Catálogo Local)
             </h3>
             <div className="grid grid-cols-2 gap-2">
               <input
@@ -267,7 +343,7 @@ export function OperatorDock({
           {/* Diagnóstico Offline & Outbox */}
           <section className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 text-xs">
             <h3 className="font-bold tracking-wider text-zinc-300 uppercase">
-              Diagnóstico Offline & Outbox
+              Diagnóstico Offline &amp; Outbox
             </h3>
             <p className="text-zinc-400">
               Rede: <strong className="text-zinc-200">{isOnline ? 'Conectado' : 'Offline'}</strong>{' '}
@@ -286,7 +362,7 @@ export function OperatorDock({
               onClick={onFlushOutbox}
               className="w-full cursor-pointer rounded-lg border border-zinc-700 bg-zinc-950 py-2 font-semibold text-zinc-200 hover:border-amber-500"
             >
-              Tentar Sincronizar Outbox Agora
+              Sincronizar Outbox Agora
             </button>
             {lastSyncMessage && <p className="text-[11px] text-zinc-400">{lastSyncMessage}</p>}
           </section>

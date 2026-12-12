@@ -3,6 +3,7 @@ import type {
   CatalogSearchParams,
   CatalogSearchProvider,
   CatalogSearchResult,
+  LyricsDocument,
 } from '@spotke/shared';
 
 export interface SearchableTrack extends CatalogSearchItem {
@@ -13,6 +14,7 @@ export interface SearchableTrack extends CatalogSearchItem {
     tiktok?: string;
   };
   lyricsSnippet?: string;
+  lyrics?: LyricsDocument;
 }
 
 /** Remove acentos e normaliza para minúsculas, espelhando `unaccent()` do PostgreSQL. */

@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { KaraokeEngineState } from '@spotke/audio-engine';
 import { KaraokeLyricsView, QrCodeSvg } from '@spotke/ui';
 import type {
@@ -12,7 +13,10 @@ export type StageMode = 'playing' | 'stories' | 'intermission';
 export interface TvStageProps {
   barName: string;
   barSlug: string;
+  qrBaseUrl: string | null;
   isOnline: boolean;
+  syncConnected: boolean;
+  isPaired: boolean;
   stageMode: StageMode;
   currentItem: LocalQueueItem | null;
   currentTrack: CachedTrackRecord | null;
@@ -38,10 +42,13 @@ function formatMs(ms: number): string {
   return `${min}:${sec.toString().padStart(2, '0')}`;
 }
 
-export function TvStage({
+export const TvStage = memo(function TvStage({
   barName,
   barSlug,
+  qrBaseUrl,
   isOnline,
+  syncConnected,
+  isPaired,
   stageMode,
   currentItem,
   currentTrack,
@@ -59,7 +66,8 @@ export function TvStage({
   onTriggerApplause,
   onNextFromStories,
 }: TvStageProps) {
-  const qrUrl = `https://app.spotke.com.br/m/${barSlug}`;
+  const effectiveBase = (qrBaseUrl ?? 'https://app.spotke.com.br').replace(/\/+$/, '');
+  const qrUrl = `${effectiveBase}/m/${barSlug}`;
   const progressPct =
     engineState.durationMs > 0
       ? Math.min(100, Math.round((engineState.currentTimeMs / engineState.durationMs) * 1000) / 10)
@@ -83,24 +91,40 @@ export function TvStage({
           </div>
         </div>
 
-        <div className="flex items-center gap-3 text-xs">
+        <div className="flex items-center gap-2.5 text-xs">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium ${
-              isOnline
+              syncConnected
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                : isOnline
+                  ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
             }`}
           >
             <span
-              className={`h-2 w-2 rounded-full ${isOnline ? 'bg-emerald-400' : 'bg-amber-400'}`}
+              className={`h-2 w-2 rounded-full ${
+                syncConnected ? 'bg-emerald-400' : isOnline ? 'bg-sky-400' : 'bg-amber-400'
+              }`}
             />
-            {isOnline ? 'Online (Modo Piloto)' : 'Modo Offline Ativo'}
+            {syncConnected
+              ? isPaired
+                ? 'Sincronizado (Pareado)'
+                : 'Sincronizado ao vivo'
+              : isOnline
+                ? 'Cache Local (Aguardando servidor)'
+                : 'Modo Offline Ativo'}
           </span>
 
           <span className="rounded-full border border-zinc-800 bg-zinc-900 px-3 py-1 text-zinc-300">
             Cache {storageDiagnostics?.backend === 'opfs' ? 'OPFS' : 'Local'}: {cachedTracksCount}{' '}
             faixas
           </span>
+
+          {applauseCount > 0 && (
+            <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 font-bold text-amber-300">
+              Aplausos: {applauseCount}
+            </span>
+          )}
 
           {pendingOutboxCount > 0 && (
             <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-3 py-1 text-sky-300">
@@ -150,10 +174,10 @@ export function TvStage({
               </div>
 
               <div className="flex flex-1 items-center justify-center">
-                {engineState.status === 'ready' ? (
+                {engineState.status === 'ready' || engineState.status === 'idle' ? (
                   <div className="flex flex-col items-center gap-4 text-center">
                     <p className="text-lg text-zinc-300">
-                      Faixa carregada do cache local e pronta para tocar.
+                      Faixa pronta no cache local ({formatMs(currentTrack.durationMs)}).
                     </p>
                     <button
                       type="button"
@@ -183,7 +207,7 @@ export function TvStage({
                   <span>
                     Compositor: <strong className="text-zinc-200">{currentTrack.composerHandle}</strong>
                   </span>
-                  <span>{formatMs(engineState.durationMs)}</span>
+                  <span>{formatMs(engineState.durationMs || currentTrack.durationMs)}</span>
                 </div>
               </div>
             </>
@@ -215,7 +239,7 @@ export function TvStage({
                   onClick={onTriggerApplause}
                   className="cursor-pointer rounded-xl border border-amber-500/50 bg-amber-500/20 px-5 py-3 text-sm font-bold text-amber-200 transition hover:bg-amber-500/30"
                 >
-                  + Aplaudir (Teste)
+                  + Aplaudir
                 </button>
                 <button
                   type="button"
@@ -321,4 +345,4 @@ export function TvStage({
       </footer>
     </div>
   );
-}
+});

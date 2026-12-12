@@ -16,6 +16,7 @@ import {
   rateLimitExceededResponse,
   SlidingWindowRateLimiter,
 } from '../lib/rate-limiter';
+import { resolveAllowedCorsOrigin } from '../middleware';
 import { RoyaltiesLedgerService } from '../lib/royalties-service';
 
 describe('Sprint 5 — Fluxos E2E Ponta a Ponta, Rate Limiting e Observabilidade', () => {
@@ -227,5 +228,31 @@ describe('Sprint 5 — Fluxos E2E Ponta a Ponta, Rate Limiting e Observabilidade
     expect(health.status).toBe('degraded');
     expect(health.isCriticalBarWindow).toBe(true);
     expect(health.alerts[0]?.severity).toBe('critical');
+  });
+
+  it('CORS de produção permite apenas origens seguras/LAN e Broadcast emite catalog.updated', () => {
+    expect(resolveAllowedCorsOrigin('http://localhost:5173')).toBe('http://localhost:5173');
+    expect(resolveAllowedCorsOrigin('http://192.168.0.15:5173')).toBe('http://192.168.0.15:5173');
+    expect(resolveAllowedCorsOrigin('https://evil.example.com')).toBeNull();
+
+    const service = new BarOperationsService();
+    const bar = service.getBarBySlug('bar-piloto');
+    const events: string[] = [];
+    const unsub = service.broadcaster.subscribeLocal(bar.id, (m) => events.push(m.event));
+
+    service.upsertPublishedTrack({
+      trackId: '77777777-7777-4777-8777-777777777777',
+      title: 'Nova Moda Ao Vivo',
+      artistDisplay: 'Teste',
+      composerHandle: '@teste',
+      genre: 'Sertanejo',
+      isOriginal: true,
+      durationMs: 120_000,
+      catalogVersion: 5,
+      socialLinks: {},
+    });
+
+    expect(events).toContain('catalog.updated');
+    unsub();
   });
 });

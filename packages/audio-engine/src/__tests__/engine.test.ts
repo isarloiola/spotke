@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { lyricsDocumentSchema } from '@spotke/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { buildDemoPilotTracks } from '../demo/synth-demo-tracks.js';
+import { buildDemoPilotTracks, synthesizeFallbackTrackStems } from '../demo/synth-demo-tracks.js';
 import { DualStemKaraokeEngine } from '../engine.js';
 
 interface MockSourceRecord {
@@ -134,9 +134,12 @@ describe('DualStemKaraokeEngine e faixas piloto', () => {
     await engine.dispose();
   });
 
-  it('gera faixas demo piloto com WAV RIFF válido e LyricsDocument conforme contrato v1', () => {
+  it('gera faixas demo piloto incluindo música completa de 2m24s (144s) e stems de fallback', () => {
     const demos = buildDemoPilotTracks();
-    expect(demos).toHaveLength(2);
+    expect(demos).toHaveLength(4);
+    expect(demos[0]?.durationMs).toBe(144_000);
+    expect(demos[0]?.lyrics.lines).toHaveLength(20);
+    expect(demos[0]?.lyrics.instrumentalBreaks).toHaveLength(2);
 
     for (const demo of demos) {
       expect(() => lyricsDocumentSchema.parse(demo.lyrics)).not.toThrow();
@@ -145,6 +148,10 @@ describe('DualStemKaraokeEngine e faixas piloto', () => {
       expect(demo.vocalsWav.byteLength).toBe(demo.instrumentalWav.byteLength);
       expect(demo.lufsIntegrated).toBe(-14);
     }
+
+    const fallback = synthesizeFallbackTrackStems(demos[1]!.lyrics);
+    expect(new TextDecoder().decode(fallback.instrumentalWav.slice(0, 4))).toBe('RIFF');
+    expect(fallback.vocalsWav.byteLength).toBe(fallback.instrumentalWav.byteLength);
   });
 
   it('nunca contém chamadas de captura de microfone (getUserMedia / mediaDevices) no motor', () => {

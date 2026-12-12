@@ -164,14 +164,15 @@ export class BarOperationsService {
     const seedTracks: SearchableTrack[] = [
       {
         trackId: '11111111-1111-4111-8111-111111111101',
-        title: 'Noite no Boteco (Piloto)',
+        title: 'Noite no Boteco (Versão Completa)',
         artistDisplay: 'João da Viola',
         composerHandle: '@joaodaviola',
         genre: 'Sertanejo / Modão',
         isOriginal: true,
-        durationMs: 24_000,
-        catalogVersion: 1,
-        lyricsSnippet: 'Quinta feira no boteco o copo cheio puxa o mic na mesa',
+        durationMs: 144_000,
+        catalogVersion: 2,
+        lyricsSnippet:
+          'Quinta feira chegou e o bar ja abriu canta comigo que hoje a noite e nossa',
         socialLinks: {
           instagram: 'https://instagram.com/joaodaviola',
           spotify: 'https://open.spotify.com',
@@ -185,8 +186,8 @@ export class BarOperationsService {
         composerHandle: '@marinaribeiro',
         genre: 'Pagode / Samba',
         isOriginal: true,
-        durationMs: 20_000,
-        catalogVersion: 1,
+        durationMs: 32_000,
+        catalogVersion: 2,
         lyricsSnippet: 'Na roda de samba o sorriso aparece bate na palma da mao',
         socialLinks: {
           instagram: 'https://instagram.com/marinaribeiro',
@@ -200,7 +201,7 @@ export class BarOperationsService {
         composerHandle: '@bandaestradareal',
         genre: 'Pop Rock / MPB',
         isOriginal: true,
-        durationMs: 192_000,
+        durationMs: 34_000,
         catalogVersion: 2,
         lyricsSnippet: 'Luz da cidade acende o refrao na madrugada',
         socialLinks: {
@@ -215,7 +216,7 @@ export class BarOperationsService {
         composerHandle: '@acervonacional',
         genre: 'MPB',
         isOriginal: false,
-        durationMs: 210_000,
+        durationMs: 30_000,
         catalogVersion: 2,
         lyricsSnippet: 'Minha vida era um palco iluminado',
         socialLinks: {},
@@ -276,6 +277,12 @@ export class BarOperationsService {
    */
   upsertPublishedTrack(track: SearchableTrack): void {
     this.tracks.set(track.trackId, track);
+    for (const bar of this.bars.values()) {
+      void this.broadcaster.publish(bar.id, 'catalog.updated', {
+        trackId: track.trackId,
+        catalogVersion: track.catalogVersion,
+      });
+    }
   }
 
   /**
@@ -310,10 +317,12 @@ export class BarOperationsService {
         trackId: t.trackId,
         title: t.title,
         artistDisplay: t.artistDisplay,
+        composerHandle: t.composerHandle,
         genre: t.genre,
         isOriginal: t.isOriginal,
         durationMs: t.durationMs,
         catalogVersion: t.catalogVersion,
+        lyrics: t.lyrics,
         instrumentalKey: `tracks/${t.trackId}/instrumental.m4a`,
         vocalsKey: `tracks/${t.trackId}/vocals.m4a`,
         lyricsKey: `tracks/${t.trackId}/lyrics.json`,
