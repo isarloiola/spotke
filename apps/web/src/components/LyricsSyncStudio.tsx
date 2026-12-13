@@ -27,6 +27,8 @@ export interface LyricsSyncStudioProps {
   onChange: (next: LyricsDocument) => void;
   onSave: () => Promise<void> | void;
   onNextStep: () => void;
+  onRealignAi?: () => Promise<void> | void;
+  realigning?: boolean;
   saving?: boolean;
 }
 
@@ -46,6 +48,8 @@ export function LyricsSyncStudio({
   onChange,
   onSave,
   onNextStep,
+  onRealignAi,
+  realigning = false,
   saving = false,
 }: LyricsSyncStudioProps) {
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -363,10 +367,26 @@ export function LyricsSyncStudio({
           >
             {hasRealAudio ? 'Áudio Real Separado (GPU)' : 'Faixa Demonstração'}
           </span>
-          {alignmentMethod === 'whisper-forced-align' && (
+          {alignmentMethod === 'whisper-forced-align' ? (
             <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-bold text-sky-300">
               Sincronizado por IA (Whisper)
             </span>
+          ) : (
+            hasRealAudio && (
+              <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
+                Alinhamento por energia vocal (fallback)
+              </span>
+            )
+          )}
+          {hasRealAudio && onRealignAi && (
+            <button
+              type="button"
+              disabled={realigning}
+              onClick={() => void onRealignAi()}
+              className="cursor-pointer rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] font-bold text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-50"
+            >
+              {realigning ? 'Sincronizando IA...' : 'Re-sincronizar com IA (Whisper)'}
+            </button>
           )}
           {detectedMusicalKey && (
             <span className="text-zinc-300">

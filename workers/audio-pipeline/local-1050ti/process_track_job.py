@@ -499,7 +499,6 @@ def _run_forced_alignment_whisper(
                 clean_text,
                 language="pt",
                 original_split=True,
-                fp16=False,
             )
         except RuntimeError:
             if device == "cuda":
@@ -516,7 +515,6 @@ def _run_forced_alignment_whisper(
                     clean_text,
                     language="pt",
                     original_split=True,
-                    fp16=False,
                 )
             else:
                 raise
@@ -533,7 +531,9 @@ def _run_forced_alignment_whisper(
                 duration_ms,
             )
             return doc, "whisper-forced-align"
-    except Exception:
+    except Exception as exc:
+        print(f"[whisper-align] fallback acionado: {exc}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
         _release_torch_memory()
 
     fallback_doc = align_lyrics_with_vocal_activity(
@@ -750,6 +750,7 @@ def main() -> int:
     parser.add_argument("--status-file", required=True)
     parser.add_argument("--models-dir", required=True)
     parser.add_argument("--provided-instrumental", required=False)
+    parser.add_argument("--align-only", action="store_true")
     args = parser.parse_args()
 
     input_path = Path(args.input).resolve()
@@ -766,6 +767,97 @@ def main() -> int:
     try:
         raw_lyrics = lyrics_file.read_text(encoding="utf-8")
         ensure_runtime_tools_on_path()
+
+        if args.align_only:
+            voc_out = output_dir / "vocals.m4a"
+            if not voc_out.exists():
+                raise RuntimeError(
+                    f"Vocal separado nao encontrado em {voc_out} para re-sincronizacao."
+                )
+
+            analysis_path = output_dir / "analysis.json"
+            existing: dict[str, Any] = {}
+            if analysis_path.exists():
+                try:
+                    existing = json.loads(analysis_path.read_text(encoding="utf-8"))
+                except Exception:
+                    existing = {}
+
+            raw_dur = existing.get("durationMs")
+            duration_ms = (
+                int(raw_dur)
+                if isinstance(raw_dur, (int, float)) and raw_dur > 0
+                else probe_audio_duration_ms(voc_out)
+            )
+            lufs_integrated = (
+                float(existing["lufsIntegrated"])
+                if isinstance(existing.get("lufsIntegrated"), (int, float))
+                else -14.0
+            )
+            true_peak_dbtp = (
+                float(existing["truePeakDbtp"])
+                if isinstance(existing.get("truePeakDbtp"), (int, float))
+                else -1.0
+            )
+            detected_key = (
+                str(existing["detectedMusicalKey"])
+                if isinstance(existing.get("detectedMusicalKey"), str)
+                and existing["detectedMusicalKey"]
+                else "Original"
+            )
+            detected_bpm = (
+                int(existing["detectedBpm"])
+                if isinstance(existing.get("detectedBpm"), (int, float))
+                else 100
+            )
+            waveform_peaks = (
+                list(existing["waveformPeaks"])
+                if isinstance(existing.get("waveformPeaks"), list)
+                else []
+            )
+            used_gpu = bool(existing.get("usedGpu", True))
+            segment_size = (
+                int(existing["segmentSize"])
+                if isinstance(existing.get("segmentSize"), (int, float))
+                else 0
+            )
+
+            lyrics_doc, alignment_method = _run_forced_alignment_whisper(
+                voc_out,
+                raw_lyrics,
+                args.track_id,
+                duration_ms,
+                models_dir,
+                status_file,
+                waveform_peaks,
+                used_gpu=used_gpu,
+            )
+
+            analysis_payload = {
+                "trackId": args.track_id,
+                "durationMs": duration_ms,
+                "lufsIntegrated": lufs_integrated,
+                "truePeakDbtp": true_peak_dbtp,
+                "detectedMusicalKey": detected_key,
+                "detectedBpm": detected_bpm,
+                "waveformPeaks": waveform_peaks,
+                "alignmentMethod": alignment_method,
+                "lyrics": lyrics_doc,
+                "usedGpu": used_gpu,
+                "segmentSize": segment_size,
+            }
+            analysis_path.write_text(
+                json.dumps(analysis_payload, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            _write_status(
+                status_file,
+                "completed",
+                100,
+                "Sincronizacao automatica por IA (Whisper) concluida!",
+                used_gpu=used_gpu,
+            )
+            return 0
 
         _write_status(status_file, "probing", 8, "Lendo duracao real do audio (ffprobe)...")
         duration_ms = probe_audio_duration_ms(input_path)

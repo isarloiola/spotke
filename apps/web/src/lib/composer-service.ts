@@ -28,6 +28,7 @@ import {
   deleteLocalTrackMedia,
   findLocalGpuWorkerPaths,
   getLocalMediaSize,
+  hasLocalMediaFile,
 } from './local-media-storage';
 import { createR2PresignedPutUrl } from './r2-storage';
 
@@ -309,6 +310,7 @@ export class ComposerPortalService {
     trackId: string,
     jobId: string,
     analysis: LocalGpuAnalysisResult,
+    preservePublished = false,
   ): void {
     const track = this.tracks.get(trackId);
     if (!track) return;
@@ -333,16 +335,45 @@ export class ComposerPortalService {
     track.vocalsKey = `tracks/${track.id}/vocals.m4a`;
     track.lyricsKey = `tracks/${track.id}/lyrics.json`;
     track.lyrics = lyricsDocumentSchema.parse(analysis.lyrics);
-    track.status = 'ready_for_review';
+    track.status = preservePublished ? 'published' : 'ready_for_review';
+    const syncedByAi = analysis.alignmentMethod === 'whisper-forced-align';
     track.processingProgress = {
       stage: 'completed',
       percent: 100,
-      message: analysis.usedGpu
-        ? 'Separação concluída na GTX 1050 Ti!'
-        : 'Separação e análise concluídas!',
+      message: syncedByAi
+        ? 'Sincronização automática por IA (Whisper) concluída!'
+        : analysis.usedGpu
+          ? 'Separação concluída na GTX 1050 Ti!'
+          : 'Separação e análise concluídas!',
       usedGpu: analysis.usedGpu,
     };
     track.updatedAt = nowIso;
+
+    if (preservePublished && track.lyrics) {
+      track.catalogVersion += 1;
+      getBarOperationsService().upsertPublishedTrack({
+        trackId: track.id,
+        title: track.title,
+        artistDisplay: track.artistDisplay,
+        composerHandle: track.composerHandle,
+        genre: track.genre,
+        isOriginal: track.isOriginal,
+        durationMs: track.durationMs ?? track.lyrics.durationMs,
+        catalogVersion: track.catalogVersion,
+        defaultPitchSemitones: 0,
+        musicalKey: track.detectedMusicalKey ?? track.musicalKey,
+        detectedMusicalKey: track.detectedMusicalKey ?? undefined,
+        detectedBpm: track.detectedBpm ?? undefined,
+        hasRealAudio: track.hasRealAudio,
+        instrumentalUrl: `/api/v1/tracks/${track.id}/media?stem=instrumental`,
+        vocalsUrl: `/api/v1/tracks/${track.id}/media?stem=vocals`,
+        lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
+        lyrics: track.lyrics,
+        socialLinks: {
+          instagram: `https://instagram.com/${track.composerHandle.replace(/^@/, '')}`,
+        },
+      });
+    }
   }
 
   private applyLocalGpuFailure(trackId: string, jobId: string, errorMessage: string): void {
@@ -473,6 +504,101 @@ export class ComposerPortalService {
       track: this.getTrackById(track.id),
       job,
       target: dispatch.target,
+    };
+  }
+
+  async realignTrackWithAi(trackId: string): Promise<{
+    track: ComposerTrackRecord;
+    job: ComposerAudioJobRecord;
+  }> {
+    const track = this.getTrackById(trackId);
+    if (track.status === 'blocked_copyright') {
+      throw new DomainError(
+        'Faixa bloqueada por direitos autorais não pode ser re-sincronizada.',
+        403,
+        'TRACK_BLOCKED_COPYRIGHT',
+      );
+    }
+    if (track.status === 'processing') {
+      throw new DomainError(
+        'Esta música já está em processamento na GPU.',
+        409,
+        'TRACK_ALREADY_PROCESSING',
+      );
+    }
+
+    const vocalsKey = `tracks/${track.id}/vocals.m4a`;
+    const hasVocals = await hasLocalMediaFile(vocalsKey);
+    if (!hasVocals) {
+      throw new DomainError(
+        'Arquivo de voz separado (vocals.m4a) não encontrado para re-sincronização.',
+        409,
+        'VOCALS_MISSING',
+      );
+    }
+
+    const worker = findLocalGpuWorkerPaths();
+    if (!worker) {
+      throw new DomainError(
+        'Ambiente local GPU (local-1050ti) indisponível neste servidor.',
+        503,
+        'LOCAL_GPU_UNAVAILABLE',
+      );
+    }
+
+    const latestLyricsText =
+      track.lyrics && track.lyrics.lines.length > 0
+        ? track.lyrics.lines.map((l) => l.text).join('\n')
+        : track.rawLyricsText;
+
+    const wasPublished = track.status === 'published';
+    const nowIso = new Date().toISOString();
+    const job: ComposerAudioJobRecord = {
+      id: randomUUID(),
+      trackId: track.id,
+      jobType: 'stem_and_align',
+      status: 'queued',
+      createdAt: nowIso,
+    };
+
+    track.status = 'processing';
+    track.jobs.unshift(job);
+    track.updatedAt = nowIso;
+
+    enqueueLocalGpuTrackJob(
+      {
+        jobId: job.id,
+        trackId: track.id,
+        rawAudioKey: track.rawAudioKey ?? vocalsKey,
+        rawLyricsText: latestLyricsText,
+        alignOnly: true,
+      },
+      {
+        onProgress: (progress) => {
+          const targetTrack = this.tracks.get(track.id);
+          if (targetTrack) {
+            targetTrack.processingProgress = progress;
+            targetTrack.updatedAt = new Date().toISOString();
+          }
+        },
+        onComplete: (analysis) => {
+          this.applyLocalGpuSuccess(track.id, job.id, analysis, wasPublished);
+        },
+        onError: (message) => {
+          this.applyLocalGpuFailure(track.id, job.id, message);
+          if (wasPublished) {
+            const targetTrack = this.tracks.get(track.id);
+            if (targetTrack) {
+              targetTrack.status = 'published';
+            }
+          }
+        },
+      },
+    );
+
+    return {
+      track: this.getTrackById(track.id),
+      job,
     };
   }
 

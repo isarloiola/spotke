@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 LOCAL_KIT_ROOT = Path(__file__).resolve().parents[1] / "local-1050ti"
 if str(LOCAL_KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(LOCAL_KIT_ROOT))
 
 from process_track_job import (  # noqa: E402
+    _run_forced_alignment_whisper,
     align_lyrics_with_vocal_activity,
     build_lyrics_from_aligned_segments,
     compute_waveform_peaks_from_samples,
@@ -107,6 +111,66 @@ class Local1050TiWorkerTests(unittest.TestCase):
                 self.assertGreaterEqual(w["t0"], prev_t0)
                 self.assertGreaterEqual(w["t1"], w["t0"])
                 prev_t0 = w["t0"]
+
+    def test_whisper_forced_alignment_does_not_pass_unsupported_fp16(self) -> None:
+        captured_calls: list[dict[str, object]] = []
+
+        class FakeModel:
+            def align(self, audio_path: str, text: str, **kwargs: object) -> object:
+                self.assert_kwargs = kwargs
+                if "fp16" in kwargs:
+                    raise TypeError("got unexpected keyword argument(s): fp16")
+                captured_calls.append({"audio_path": audio_path, "text": text, **kwargs})
+                return types.SimpleNamespace(
+                    segments=[
+                        {
+                            "start": 2.0,
+                            "end": 5.0,
+                            "words": [
+                                {"word": "Primeira", "start": 2.0, "end": 3.4},
+                                {"word": "linha", "start": 3.5, "end": 5.0},
+                            ],
+                        }
+                    ]
+                )
+
+        fake_stable = types.ModuleType("stable_whisper")
+        fake_stable.load_model = lambda *args, **kwargs: FakeModel()  # type: ignore[attr-defined]
+
+        fake_torch = types.ModuleType("torch")
+        fake_torch.cuda = types.SimpleNamespace(  # type: ignore[attr-defined]
+            is_available=lambda: True,
+            empty_cache=lambda: None,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            voc_path = Path(tmpdir) / "vocals.m4a"
+            status_path = Path(tmpdir) / "status.json"
+            models_dir = Path(tmpdir) / "models"
+            voc_path.write_bytes(b"fake")
+
+            with mock.patch.dict(
+                sys.modules,
+                {"stable_whisper": fake_stable, "torch": fake_torch},
+            ):
+                doc, method = _run_forced_alignment_whisper(
+                    voc_path,
+                    "Primeira linha",
+                    "11111111-1111-4111-8111-111111111101",
+                    10_000,
+                    models_dir,
+                    status_path,
+                    [0.0] * 20,
+                    used_gpu=True,
+                )
+
+        self.assertEqual(method, "whisper-forced-align")
+        self.assertEqual(len(captured_calls), 1)
+        self.assertEqual(captured_calls[0].get("language"), "pt")
+        self.assertIs(captured_calls[0].get("original_split"), True)
+        self.assertNotIn("fp16", captured_calls[0])
+        self.assertEqual(doc["lines"][0]["startMs"], 2_000)
+        self.assertEqual(doc["lines"][0]["endMs"], 5_000)
 
 
 if __name__ == "__main__":

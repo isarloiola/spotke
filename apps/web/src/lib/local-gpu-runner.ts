@@ -37,6 +37,7 @@ export interface LocalGpuJobRequest {
   rawAudioKey: string;
   rawLyricsText: string;
   providedInstrumentalKey?: string | null;
+  alignOnly?: boolean;
 }
 
 export interface LocalGpuJobCallbacks {
@@ -152,7 +153,9 @@ async function runSingleGpuJob(
     return;
   }
 
-  const inputPath = resolveMediaFilePath(req.rawAudioKey);
+  const inputPath = req.alignOnly
+    ? resolveMediaFilePath(`tracks/${req.trackId}/vocals.m4a`)
+    : resolveMediaFilePath(req.rawAudioKey);
   const outputDir = path.dirname(resolveMediaFilePath(`tracks/${req.trackId}/instrumental.m4a`));
   await mkdir(outputDir, { recursive: true });
 
@@ -164,9 +167,11 @@ async function runSingleGpuJob(
   await writeFile(
     statusFile,
     JSON.stringify({
-      stage: 'queued',
-      percent: 4,
-      message: 'Iniciando worker da GTX 1050 Ti...',
+      stage: req.alignOnly ? 'aligning' : 'queued',
+      percent: req.alignOnly ? 90 : 4,
+      message: req.alignOnly
+        ? 'Sincronizando letra e voz na GTX 1050 Ti (Whisper small)...'
+        : 'Iniciando worker da GTX 1050 Ti...',
       usedGpu: false,
       error: null,
     }),
@@ -189,7 +194,9 @@ async function runSingleGpuJob(
     worker.modelsDir,
   ];
 
-  if (req.providedInstrumentalKey) {
+  if (req.alignOnly) {
+    args.push('--align-only');
+  } else if (req.providedInstrumentalKey) {
     const providedPath = resolveMediaFilePath(req.providedInstrumentalKey);
     if (existsSync(providedPath)) {
       args.push('--provided-instrumental', providedPath);

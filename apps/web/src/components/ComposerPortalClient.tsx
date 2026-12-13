@@ -205,7 +205,7 @@ export function ComposerPortalClient() {
 
         setTracks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
 
-        if (updated.status === 'ready_for_review') {
+        if (updated.status === 'ready_for_review' || updated.status === 'published') {
           setProcessingTrackId(null);
           await loadTracks();
           setSelectedId(updated.id);
@@ -213,11 +213,11 @@ export function ComposerPortalClient() {
           setActiveTab('review');
           setFeedback({
             type: 'ok',
-            text: `Separação concluída na GTX 1050 Ti! ${
+            text: `${
               updated.alignmentMethod === 'whisper-forced-align'
-                ? 'Letra pré-sincronizada automaticamente por IA (Whisper) · '
-                : ''
-            }Tom detectado: ${updated.detectedMusicalKey ?? 'Original'} · ${
+                ? 'Sincronização automática por IA (Whisper) concluída!'
+                : 'Separação concluída na GTX 1050 Ti!'
+            } Tom detectado: ${updated.detectedMusicalKey ?? 'Original'} · ${
               updated.detectedBpm ?? '--'
             } BPM.`,
           });
@@ -469,6 +469,35 @@ export function ComposerPortalClient() {
       type: 'ok',
       text: 'Kit Vídeo Karaokê Vertical 9:16 (1080×1920, -14 LUFS) gerado para Reels e TikTok!',
     });
+  };
+
+  const handleRealignTrack = async (trackId: string) => {
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/v1/tracks/${encodeURIComponent(trackId)}/realign`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as {
+        track?: ComposerTrackView;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.track) {
+        setFeedback({
+          type: 'err',
+          text: data.error?.message ?? 'Não foi possível iniciar a re-sincronização por IA.',
+        });
+        return;
+      }
+
+      setProcessingTrackId(data.track.id);
+      await loadTracks();
+      setFeedback({
+        type: 'ok',
+        text: 'Sincronizando letra e voz automaticamente na GTX 1050 Ti (Whisper small)...',
+      });
+    } catch {
+      setFeedback({ type: 'err', text: 'Falha de comunicação ao iniciar re-sincronização.' });
+    }
   };
 
   const handleDeleteTrack = async (track: ComposerTrackView) => {
@@ -912,6 +941,8 @@ export function ComposerPortalClient() {
                   lyrics={draftLyrics}
                   onChange={setDraftLyrics}
                   onSave={handleSaveLyrics}
+                  onRealignAi={() => handleRealignTrack(selectedTrack.id)}
+                  realigning={processingTrackId === selectedTrack.id}
                   onNextStep={() => setActiveTab('publish')}
                   saving={savingLyrics}
                 />
