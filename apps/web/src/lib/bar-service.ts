@@ -895,6 +895,14 @@ const globalForSpotke = globalThis as unknown as {
 export function getBarOperationsService(): BarOperationsService {
   if (!globalForSpotke.__spotkeBarService) {
     globalForSpotke.__spotkeBarService = new BarOperationsService();
+  } else if (
+    Object.getPrototypeOf(globalForSpotke.__spotkeBarService) !==
+    BarOperationsService.prototype
+  ) {
+    Object.setPrototypeOf(
+      globalForSpotke.__spotkeBarService,
+      BarOperationsService.prototype,
+    );
   }
   return globalForSpotke.__spotkeBarService;
 }

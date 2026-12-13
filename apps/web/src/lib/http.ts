@@ -18,6 +18,18 @@ export function handleApiError(err: unknown) {
     );
   }
 
+  if (
+    err instanceof Error &&
+    typeof (err as { statusCode?: unknown }).statusCode === 'number' &&
+    typeof (err as { code?: unknown }).code === 'string'
+  ) {
+    const domainLike = err as Error & { statusCode: number; code: string };
+    return NextResponse.json(
+      { error: { code: domainLike.code, message: domainLike.message } },
+      { status: domainLike.statusCode },
+    );
+  }
+
   if (err instanceof ZodError) {
     return NextResponse.json(
       {
@@ -30,6 +42,8 @@ export function handleApiError(err: unknown) {
       { status: 400 },
     );
   }
+
+  console.error('[api] unhandled error:', err);
 
   return NextResponse.json(
     {

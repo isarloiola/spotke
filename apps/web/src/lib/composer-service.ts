@@ -725,6 +725,14 @@ const globalForComposer = globalThis as unknown as {
 export function getComposerPortalService(): ComposerPortalService {
   if (!globalForComposer.__spotkeComposerService) {
     globalForComposer.__spotkeComposerService = new ComposerPortalService();
+  } else if (
+    Object.getPrototypeOf(globalForComposer.__spotkeComposerService) !==
+    ComposerPortalService.prototype
+  ) {
+    Object.setPrototypeOf(
+      globalForComposer.__spotkeComposerService,
+      ComposerPortalService.prototype,
+    );
   }
   return globalForComposer.__spotkeComposerService;
 }
