@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { LyricsDocument } from '@spotke/shared';
@@ -48,19 +48,56 @@ const globalForGpuQueue = globalThis as unknown as {
   __spotkeGpuQueueChain?: Promise<void>;
 };
 
-function buildChildEnvPath(torchLibDir: string): string {
+function findWingetFfmpegBinDirs(localAppData: string): string[] {
+  const dirs: string[] = [];
+  const packagesDir = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+  if (!existsSync(packagesDir)) return dirs;
+
+  try {
+    for (const pkg of readdirSync(packagesDir)) {
+      if (!pkg.startsWith('Gyan.FFmpeg')) continue;
+      const pkgPath = path.join(packagesDir, pkg);
+      for (const sub of readdirSync(pkgPath)) {
+        const binDir = path.join(pkgPath, sub, 'bin');
+        if (existsSync(path.join(binDir, 'ffprobe.exe'))) {
+          dirs.push(binDir);
+        }
+      }
+    }
+  } catch {
+    // Ignora caso diretorio nao esteja acessivel
+  }
+  return dirs;
+}
+
+function buildChildEnv(torchLibDir: string): NodeJS.ProcessEnv {
+  const nextEnv: Record<string, string> = {};
+  let existingPath = '';
+
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toLowerCase() === 'path') {
+      if (v) existingPath = existingPath ? `${existingPath}${path.delimiter}${v}` : v;
+    } else if (v !== undefined) {
+      nextEnv[k] = v;
+    }
+  }
+
   const parts: string[] = [torchLibDir];
   const localAppData = process.env.LOCALAPPDATA;
   if (localAppData) {
+    parts.push(...findWingetFfmpegBinDirs(localAppData));
     const wingetLinks = path.join(localAppData, 'Microsoft', 'WinGet', 'Links');
     if (existsSync(wingetLinks)) {
       parts.push(wingetLinks);
     }
   }
-  if (process.env.PATH) {
-    parts.push(process.env.PATH);
+  if (existingPath) {
+    parts.push(existingPath);
   }
-  return parts.join(path.delimiter);
+
+  nextEnv.PYTHONIOENCODING = 'utf-8';
+  nextEnv.PATH = parts.join(path.delimiter);
+  return nextEnv as NodeJS.ProcessEnv;
 }
 
 async function runSingleGpuJob(
@@ -131,11 +168,7 @@ async function runSingleGpuJob(
   await new Promise<void>((resolve) => {
     const child = spawn(worker.pythonExe, args, {
       cwd: path.dirname(worker.scriptPath),
-      env: {
-        ...process.env,
-        PYTHONIOENCODING: 'utf-8',
-        PATH: buildChildEnvPath(worker.torchLibDir),
-      },
+      env: buildChildEnv(worker.torchLibDir),
       windowsHide: true,
     });
 

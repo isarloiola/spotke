@@ -424,6 +424,81 @@ def _analyze_audio_features(
     return detected_key, detected_bpm, waveform_peaks
 
 
+def ensure_runtime_tools_on_path() -> dict[str, str | None]:
+    """
+    Garante que DLLs do PyTorch (.venv/Lib/site-packages/torch/lib) e os binarios
+    `ffmpeg` / `ffprobe` estejam visiveis no PATH mesmo quando o servidor Node foi
+    iniciado antes da instalacao ou com variacao de caixa (`Path` vs `PATH`) no Windows.
+    """
+    extra_dirs: list[str] = []
+
+    torch_lib = Path(sys.executable).resolve().parents[1] / "Lib" / "site-packages" / "torch" / "lib"
+    if torch_lib.is_dir():
+        extra_dirs.append(str(torch_lib))
+
+    if os.name == "nt" and (shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None):
+        try:
+            import winreg
+
+            for root_hive, subkey in (
+                (winreg.HKEY_CURRENT_USER, r"Environment"),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+                ),
+            ):
+                try:
+                    with winreg.OpenKey(root_hive, subkey) as key:
+                        raw_path, _ = winreg.QueryValueEx(key, "Path")
+                        if isinstance(raw_path, str):
+                            expanded = os.path.expandvars(raw_path)
+                            for entry in expanded.split(os.pathsep):
+                                clean = entry.strip()
+                                if clean and os.path.isdir(clean):
+                                    extra_dirs.append(clean)
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            winget_links = Path(local_app_data) / "Microsoft" / "WinGet" / "Links"
+            if winget_links.is_dir():
+                extra_dirs.insert(0, str(winget_links))
+
+            winget_pkgs = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+            if winget_pkgs.is_dir():
+                for pkg in sorted(winget_pkgs.glob("Gyan.FFmpeg*")):
+                    for exe_path in pkg.rglob("ffprobe.exe"):
+                        extra_dirs.insert(0, str(exe_path.parent))
+                        break
+
+    current_parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    seen_lower = {os.path.normcase(p) for p in current_parts}
+    prepend: list[str] = []
+    for cand in extra_dirs:
+        norm = os.path.normcase(cand)
+        if cand and norm not in seen_lower and os.path.isdir(cand):
+            seen_lower.add(norm)
+            prepend.append(cand)
+
+    if prepend:
+        os.environ["PATH"] = os.pathsep.join(prepend + current_parts)
+
+    tools = {
+        "ffmpeg": shutil.which("ffmpeg"),
+        "ffprobe": shutil.which("ffprobe"),
+    }
+    missing = [name for name, resolved in tools.items() if not resolved]
+    if missing:
+        raise RuntimeError(
+            f"Binario(s) obrigatorio(s) nao encontrado(s) no PATH: {', '.join(missing)}. "
+            "Instale o FFmpeg (winget install Gyan.FFmpeg) e confira se ffmpeg.exe e ffprobe.exe existem."
+        )
+    return tools
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Worker local GTX 1050 Ti Spotke")
     parser.add_argument("--input", required=True)
@@ -448,6 +523,7 @@ def main() -> int:
 
     try:
         raw_lyrics = lyrics_file.read_text(encoding="utf-8")
+        ensure_runtime_tools_on_path()
 
         _write_status(status_file, "probing", 8, "Lendo duracao real do audio (ffprobe)...")
         duration_ms = probe_audio_duration_ms(input_path)
