@@ -146,6 +146,8 @@ export function ComposerPortalClient() {
   const [ecadAffiliated, setEcadAffiliated] = useState(false);
   const [oneStopConfirmed, setOneStopConfirmed] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingTrackId, setDeletingTrackId] = useState<string | null>(null);
 
   const loadTracks = useCallback(async () => {
     const res = await fetch('/api/v1/tracks', { cache: 'no-store' });
@@ -469,6 +471,50 @@ export function ComposerPortalClient() {
     });
   };
 
+  const handleDeleteTrack = async (track: ComposerTrackView) => {
+    setFeedback(null);
+    setDeletingTrackId(track.id);
+    try {
+      const res = await fetch(`/api/v1/tracks/${encodeURIComponent(track.id)}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as { error?: { message?: string } };
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: data.error?.message ?? 'Não foi possível excluir a música.',
+        });
+        return;
+      }
+
+      setConfirmDeleteId(null);
+      if (processingTrackId === track.id) {
+        setProcessingTrackId(null);
+      }
+
+      const remaining = tracks.filter((t) => t.id !== track.id);
+      setTracks(remaining);
+      if (selectedId === track.id) {
+        const nextTrack = remaining[0] ?? null;
+        setSelectedId(nextTrack?.id ?? null);
+        setDraftLyrics(nextTrack?.lyrics ?? null);
+        if (!nextTrack) {
+          setActiveTab('upload');
+        }
+      }
+
+      await loadTracks();
+      setFeedback({
+        type: 'ok',
+        text: `Música "${track.title}" excluída com sucesso.`,
+      });
+    } catch {
+      setFeedback({ type: 'err', text: 'Falha de comunicação ao excluir música.' });
+    } finally {
+      setDeletingTrackId(null);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-6 py-8">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-5">
@@ -534,50 +580,85 @@ export function ComposerPortalClient() {
               const isSelected = track.id === selectedId;
 
               return (
-                <button
+                <div
                   key={track.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedId(track.id);
-                    if (activeTab === 'upload') setActiveTab('review');
-                  }}
-                  className={`w-full cursor-pointer rounded-2xl border p-4 text-left transition ${
+                  className={`rounded-2xl border p-4 transition ${
                     isSelected
                       ? 'border-sky-500 bg-sky-500/10'
                       : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="font-extrabold text-white">{track.title}</p>
-                    <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${badge.color}`}>
-                      {badge.label}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-zinc-400">
-                    {track.artistDisplay} · {track.genre}
-                    {track.detectedMusicalKey ? ` · ${track.detectedMusicalKey}` : ''}
-                    {track.detectedBpm ? ` · ${track.detectedBpm} BPM` : ''}
-                  </p>
-                  {track.status === 'processing' && track.processingProgress && (
-                    <div className="mt-2 space-y-1">
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                        <div
-                          className="h-full bg-sky-400 transition-all duration-500"
-                          style={{ width: `${track.processingProgress.percent}%` }}
-                        />
-                      </div>
-                      <p className="text-[10px] text-sky-300">
-                        {track.processingProgress.percent}% — {track.processingProgress.message}
-                      </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(track.id);
+                      if (activeTab === 'upload') setActiveTab('review');
+                    }}
+                    className="w-full cursor-pointer text-left"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-extrabold text-white">{track.title}</p>
+                      <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${badge.color}`}>
+                        {badge.label}
+                      </span>
                     </div>
-                  )}
-                  {track.lufsIntegrated !== null && (
-                    <p className="mt-1 text-[11px] text-zinc-500">
-                      {track.hasRealAudio ? 'Áudio Real GPU · ' : ''}
-                      {track.lufsIntegrated} LUFS / {track.truePeakDbtp} dBTP
+                    <p className="mt-1 text-xs text-zinc-400">
+                      {track.artistDisplay} · {track.genre}
+                      {track.detectedMusicalKey ? ` · ${track.detectedMusicalKey}` : ''}
+                      {track.detectedBpm ? ` · ${track.detectedBpm} BPM` : ''}
                     </p>
-                  )}
-                </button>
+                    {track.status === 'processing' && track.processingProgress && (
+                      <div className="mt-2 space-y-1">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                          <div
+                            className="h-full bg-sky-400 transition-all duration-500"
+                            style={{ width: `${track.processingProgress.percent}%` }}
+                          />
+                        </div>
+                        <p className="text-[10px] text-sky-300">
+                          {track.processingProgress.percent}% — {track.processingProgress.message}
+                        </p>
+                      </div>
+                    )}
+                    {track.lufsIntegrated !== null && (
+                      <p className="mt-1 text-[11px] text-zinc-500">
+                        {track.hasRealAudio ? 'Áudio Real GPU · ' : ''}
+                        {track.lufsIntegrated} LUFS / {track.truePeakDbtp} dBTP
+                      </p>
+                    )}
+                  </button>
+
+                  <div className="mt-3 flex items-center justify-end gap-2 border-t border-zinc-800/80 pt-2">
+                    {confirmDeleteId === track.id ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={deletingTrackId === track.id}
+                          onClick={() => void handleDeleteTrack(track)}
+                          className="cursor-pointer rounded-lg bg-rose-500 px-2.5 py-1 text-[11px] font-extrabold text-white transition hover:bg-rose-400 disabled:opacity-50"
+                        >
+                          {deletingTrackId === track.id ? 'Excluindo...' : 'Confirmar exclusão'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingTrackId === track.id}
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                        >
+                          Cancelar
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(track.id)}
+                        className="cursor-pointer text-[11px] font-bold text-rose-400 hover:text-rose-300"
+                      >
+                        Excluir
+                      </button>
+                    )}
+                  </div>
+                </div>
               );
             })}
           </div>

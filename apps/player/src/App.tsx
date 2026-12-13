@@ -37,6 +37,7 @@ import {
   type LocalQueueItem,
 } from './storage/db.js';
 import {
+  deleteStemMedia,
   loadStemMedia,
   requestPersistentStorageAndInspect,
   saveStemMedia,
@@ -229,6 +230,16 @@ export function App() {
               })
               .catch(() => undefined);
           }
+        }
+      }
+
+      // Remove do cache offline local as faixas que foram excluídas no servidor
+      const remoteIds = new Set(manifest.tracks.map((t) => t.trackId));
+      for (const localId of Array.from(existing.keys())) {
+        if (!remoteIds.has(localId)) {
+          await db.delete('catalog', localId);
+          existing.delete(localId);
+          void deleteStemMedia(localId);
         }
       }
 

@@ -19,11 +19,16 @@ import {
   dispatchAudioPipelineJob,
 } from './job-queue';
 import {
+  cancelLocalGpuTrackJob,
   enqueueLocalGpuTrackJob,
   type LocalGpuAnalysisResult,
   type LocalGpuProcessingProgress,
 } from './local-gpu-runner';
-import { findLocalGpuWorkerPaths, getLocalMediaSize } from './local-media-storage';
+import {
+  deleteLocalTrackMedia,
+  findLocalGpuWorkerPaths,
+  getLocalMediaSize,
+} from './local-media-storage';
 import { createR2PresignedPutUrl } from './r2-storage';
 
 export interface ComposerAudioJobRecord {
@@ -196,6 +201,36 @@ export class ComposerPortalService {
       throw new DomainError('Música não encontrada.', 404, 'TRACK_NOT_FOUND');
     }
     return track;
+  }
+
+  async deleteTrack(trackId: string): Promise<{
+    deletedTrackId: string;
+    removedFromComposer: boolean;
+    removedFromBarCatalog: boolean;
+  }> {
+    const composerTrack = this.tracks.get(trackId);
+    const removedFromBarCatalog = getBarOperationsService().removeTrack(trackId);
+
+    if (!composerTrack && !removedFromBarCatalog) {
+      throw new DomainError('Música não encontrada.', 404, 'TRACK_NOT_FOUND');
+    }
+
+    if (composerTrack) {
+      cancelLocalGpuTrackJob(trackId);
+      this.tracks.delete(trackId);
+      await deleteLocalTrackMedia(trackId, [
+        composerTrack.rawAudioKey,
+        composerTrack.providedInstrumentalKey,
+      ]);
+    } else {
+      await deleteLocalTrackMedia(trackId);
+    }
+
+    return {
+      deletedTrackId: trackId,
+      removedFromComposer: Boolean(composerTrack),
+      removedFromBarCatalog,
+    };
   }
 
   createTrackDraft(

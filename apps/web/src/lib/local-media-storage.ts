@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DomainError } from './bar-service';
 
@@ -99,6 +99,35 @@ export async function getLocalMediaSize(objectKey: string): Promise<number | nul
 export async function hasLocalMediaFile(objectKey: string): Promise<boolean> {
   const size = await getLocalMediaSize(objectKey);
   return size !== null && size > 0;
+}
+
+export async function deleteLocalTrackMedia(
+  trackId: string,
+  objectKeys: Array<string | null | undefined> = [],
+): Promise<void> {
+  try {
+    const trackDir = resolveMediaFilePath(`tracks/${trackId}`);
+    await rm(trackDir, { recursive: true, force: true });
+  } catch {
+    // Ignora ausência ou bloqueio transitório ao remover pasta processada
+  }
+
+  for (const key of objectKeys) {
+    if (!key || !key.trim()) continue;
+    try {
+      const safeKey = sanitizeObjectKey(key);
+      const filePath = resolveMediaFilePath(safeKey);
+      await rm(filePath, { force: true });
+
+      const parts = safeKey.split('/');
+      if (parts[0] === 'raw' && parts.length >= 3 && parts[2] === trackId) {
+        const rawTrackDir = resolveMediaFilePath(parts.slice(0, 3).join('/'));
+        await rm(rawTrackDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Ignora arquivos ausentes ou bloqueios transitórios no Windows
+    }
+  }
 }
 
 export function findLocalGpuWorkerPaths(): LocalGpuWorkerPaths | null {

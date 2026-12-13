@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -47,7 +47,46 @@ export interface LocalGpuJobCallbacks {
 
 const globalForGpuQueue = globalThis as unknown as {
   __spotkeGpuQueueChain?: Promise<void>;
+  __spotkeGpuCancelledTracks?: Set<string>;
+  __spotkeGpuRunningProcesses?: Map<string, ChildProcess>;
 };
+
+function getCancelledTracks(): Set<string> {
+  if (!globalForGpuQueue.__spotkeGpuCancelledTracks) {
+    globalForGpuQueue.__spotkeGpuCancelledTracks = new Set<string>();
+  }
+  return globalForGpuQueue.__spotkeGpuCancelledTracks;
+}
+
+function getRunningProcesses(): Map<string, ChildProcess> {
+  if (!globalForGpuQueue.__spotkeGpuRunningProcesses) {
+    globalForGpuQueue.__spotkeGpuRunningProcesses = new Map<string, ChildProcess>();
+  }
+  return globalForGpuQueue.__spotkeGpuRunningProcesses;
+}
+
+export function cancelLocalGpuTrackJob(trackId: string): boolean {
+  const cancelled = getCancelledTracks();
+  cancelled.add(trackId);
+
+  const running = getRunningProcesses();
+  const child = running.get(trackId);
+  if (!child) {
+    return true;
+  }
+
+  running.delete(trackId);
+  try {
+    if (process.platform === 'win32' && child.pid) {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+    } else {
+      child.kill('SIGTERM');
+    }
+  } catch {
+    // Processo pode já ter encerrado
+  }
+  return true;
+}
 
 function findWingetFfmpegBinDirs(localAppData: string): string[] {
   const dirs: string[] = [];
@@ -106,6 +145,13 @@ async function runSingleGpuJob(
   req: LocalGpuJobRequest,
   callbacks: LocalGpuJobCallbacks,
 ): Promise<void> {
+  const cancelled = getCancelledTracks();
+  const running = getRunningProcesses();
+  if (cancelled.has(req.trackId)) {
+    cancelled.delete(req.trackId);
+    return;
+  }
+
   const inputPath = resolveMediaFilePath(req.rawAudioKey);
   const outputDir = path.dirname(resolveMediaFilePath(`tracks/${req.trackId}/instrumental.m4a`));
   await mkdir(outputDir, { recursive: true });
@@ -154,12 +200,15 @@ async function runSingleGpuJob(
   let lastProgressKey = '';
 
   const pollStatus = async () => {
+    if (cancelled.has(req.trackId)) return;
     try {
       const raw = await readFile(statusFile, 'utf8');
       if (raw !== lastProgressKey) {
         lastProgressKey = raw;
         const parsed = JSON.parse(raw) as LocalGpuProcessingProgress;
-        callbacks.onProgress(parsed);
+        if (!cancelled.has(req.trackId)) {
+          callbacks.onProgress(parsed);
+        }
       }
     } catch {
       // Ignora leituras concorrentes antes da criacao do arquivo
@@ -172,6 +221,7 @@ async function runSingleGpuJob(
       env: buildChildEnv(worker.torchLibDir),
       windowsHide: true,
     });
+    running.set(req.trackId, child);
 
     const interval = setInterval(() => {
       void pollStatus();
@@ -183,25 +233,44 @@ async function runSingleGpuJob(
 
     child.on('error', (err) => {
       clearInterval(interval);
-      callbacks.onError(`Falha ao iniciar Python GPU: ${err.message}`);
+      running.delete(req.trackId);
+      const wasCancelled = cancelled.delete(req.trackId);
+      if (!wasCancelled) {
+        callbacks.onError(`Falha ao iniciar Python GPU: ${err.message}`);
+      }
       resolve();
     });
 
     child.on('close', (code) => {
       clearInterval(interval);
+      running.delete(req.trackId);
       void (async () => {
+        if (cancelled.has(req.trackId)) {
+          cancelled.delete(req.trackId);
+          resolve();
+          return;
+        }
         await pollStatus();
+        if (cancelled.has(req.trackId)) {
+          cancelled.delete(req.trackId);
+          resolve();
+          return;
+        }
         if (code === 0) {
           try {
             const analysisRaw = await readFile(analysisFile, 'utf8');
             const analysis = JSON.parse(analysisRaw) as LocalGpuAnalysisResult;
-            callbacks.onComplete(analysis);
+            if (!cancelled.has(req.trackId)) {
+              callbacks.onComplete(analysis);
+            }
           } catch (err) {
-            callbacks.onError(
-              `Worker concluiu, mas analysis.json não pôde ser lido: ${
-                err instanceof Error ? err.message : String(err)
-              }`,
-            );
+            if (!cancelled.has(req.trackId)) {
+              callbacks.onError(
+                `Worker concluiu, mas analysis.json não pôde ser lido: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            }
           }
         } else {
           let errMsg = `Worker encerrou com código ${code ?? -1}.`;
@@ -214,8 +283,11 @@ async function runSingleGpuJob(
               errMsg = stderrTail.trim().split('\n').slice(-2).join(' ');
             }
           }
-          callbacks.onError(errMsg);
+          if (!cancelled.has(req.trackId)) {
+            callbacks.onError(errMsg);
+          }
         }
+        cancelled.delete(req.trackId);
         resolve();
       })();
     });

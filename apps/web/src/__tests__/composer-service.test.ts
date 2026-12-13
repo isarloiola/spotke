@@ -124,4 +124,77 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
     });
     expect(localUrl.mode).toBe('local-pilot');
   });
+
+  it('exclui faixa do portal e do catálogo do bar, cancelando pedido ativo e promovendo o próximo da fila', async () => {
+    const composerService = new ComposerPortalService();
+    const barService = getBarOperationsService();
+
+    const { track } = composerService.createTrackDraft('composer-delete-test', {
+      title: 'Faixa Temporária Para Excluir',
+      artistDisplay: 'Banda Teste Delete',
+      genre: 'Sertanejo / Modão',
+      isOriginal: true,
+      rawLyricsText: 'Primeira linha para testar exclusão\nSegunda linha do refrão',
+      uploadFilename: 'temp-delete.wav',
+      uploadContentType: 'audio/wav',
+      uploadSizeBytes: 2_000_000,
+      hasSeparateInstrumental: false,
+    });
+
+    await composerService.startTrackProcessing(track.id);
+    const contractText = buildDigitalContractText({
+      title: track.title,
+      artistDisplay: track.artistDisplay,
+      ecadAffiliated: false,
+    });
+    composerService.publishTrack(track.id, '11111111-1111-4111-8111-111111111111', '127.0.0.1', {
+      contractVersion: DIGITAL_CONTRACT_VERSION,
+      contractSha256: sha256Hex(contractText),
+      ecadAssociationDeclared: false,
+      oneStopConfirmed: true,
+      splits: [
+        { recipientProfileId: '11111111-1111-4111-8111-111111111111', shareBps: 10_000 },
+      ],
+    });
+
+    const firstQueueItem = await barService.enqueueFromMesa('bar-piloto', 'guest-del-1', {
+      trackId: track.id,
+      singerName: 'Cantor Delete',
+      pitchSemitones: 0,
+    });
+    const secondQueueItem = await barService.enqueueFromMesa('bar-piloto', 'guest-del-2', {
+      trackId: '11111111-1111-4111-8111-111111111101',
+      singerName: 'Próximo Cantor',
+      pitchSemitones: 0,
+    });
+
+    expect(firstQueueItem.status).toBe('playing');
+
+    const deletion = await composerService.deleteTrack(track.id);
+    expect(deletion).toEqual({
+      deletedTrackId: track.id,
+      removedFromComposer: true,
+      removedFromBarCatalog: true,
+    });
+
+    expect(() => composerService.getTrackById(track.id)).toThrow(/não encontrada/i);
+
+    const searchAfter = await barService.searchCatalog('bar-piloto', {
+      q: 'Faixa Temporária Para Excluir',
+      onlyOriginals: true,
+      limit: 10,
+      offset: 0,
+    });
+    expect(searchAfter.items.some((i) => i.trackId === track.id)).toBe(false);
+
+    const queueAfter = barService.getQueueSnapshot('bar-piloto');
+    expect(queueAfter.nowPlaying?.id).toBe(secondQueueItem.id);
+
+    // Limpa item auxiliar criado neste teste
+    await barService.updateQueueItem(secondQueueItem.id, 'cancel');
+
+    await expect(
+      composerService.deleteTrack('99999999-9999-4999-8999-999999999999'),
+    ).rejects.toThrow(/não encontrada/i);
+  });
 });

@@ -127,3 +127,24 @@ export async function hasStemMedia(trackId: string): Promise<boolean> {
   ]);
   return Boolean(inst && voc);
 }
+
+export async function deleteStemMedia(trackId: string): Promise<void> {
+  const opfsDir = await tryGetOpfsMediaDir(false);
+  const db = await getPlayerDb();
+
+  for (const stem of ['instrumental', 'vocals'] as const) {
+    const filename = makeMediaKey(trackId, stem);
+    if (opfsDir) {
+      try {
+        await opfsDir.removeEntry(filename);
+      } catch {
+        // Ignora caso o arquivo não exista no OPFS
+      }
+    }
+    try {
+      await db.delete('media_blobs', filename);
+    } catch {
+      // Ignora caso o blob não exista no IndexedDB
+    }
+  }
+}

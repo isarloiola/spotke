@@ -41,6 +41,16 @@ interface PromotionView {
   isActive: boolean;
 }
 
+interface CatalogTrackView {
+  trackId: string;
+  title: string;
+  artistDisplay: string;
+  genre: string;
+  isOriginal: boolean;
+  hasRealAudio?: boolean;
+  musicalKey?: string;
+}
+
 export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string }) {
   const [queue, setQueue] = useState<QueueSnapshot | null>(null);
   const [devices, setDevices] = useState<BarDeviceView[]>([]);
@@ -52,14 +62,18 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
   const [promoTitle, setPromoTitle] = useState('');
   const [promoSubtitle, setPromoSubtitle] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<CatalogTrackView[]>([]);
+  const [confirmDeleteTrackId, setConfirmDeleteTrackId] = useState<string | null>(null);
+  const [deletingTrackId, setDeletingTrackId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
-    const [qRes, dRes, pRes] = await Promise.all([
+    const [qRes, dRes, pRes, cRes] = await Promise.all([
       fetch(`/api/v1/bars/${encodeURIComponent(barSlug)}/queue`, { cache: 'no-store' }),
       fetch(`/api/v1/bar/devices/pair/confirm?barSlug=${encodeURIComponent(barSlug)}`, {
         cache: 'no-store',
       }),
       fetch(`/api/v1/bar/promotions?barSlug=${encodeURIComponent(barSlug)}`, { cache: 'no-store' }),
+      fetch(`/api/v1/bars/${encodeURIComponent(barSlug)}/catalog?limit=100`, { cache: 'no-store' }),
     ]);
 
     if (qRes.ok) {
@@ -79,6 +93,10 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
       setPromotions(pData.promotions);
       setModerationMode(pData.moderationMode);
     }
+    if (cRes.ok) {
+      const cData = (await cRes.json()) as { items: CatalogTrackView[] };
+      setCatalog(cData.items);
+    }
   }, [barSlug]);
 
   useEffect(() => {
@@ -86,6 +104,7 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
     const es = new EventSource(`/api/v1/bars/${encodeURIComponent(barSlug)}/stream`);
     es.addEventListener('queue.updated', () => void loadAll());
     es.addEventListener('promotions.updated', () => void loadAll());
+    es.addEventListener('catalog.updated', () => void loadAll());
     return () => es.close();
   }, [barSlug, loadAll]);
 
@@ -174,6 +193,28 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
     await loadAll();
   };
 
+  const handleDeleteCatalogTrack = async (track: CatalogTrackView) => {
+    setStatusMessage(null);
+    setDeletingTrackId(track.trackId);
+    try {
+      const res = await fetch(`/api/v1/tracks/${encodeURIComponent(track.trackId)}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as { error?: { message?: string } };
+      if (!res.ok) {
+        setStatusMessage(data.error?.message ?? 'Erro ao excluir música do catálogo.');
+        return;
+      }
+      setConfirmDeleteTrackId(null);
+      setStatusMessage(`Música "${track.title}" excluída do catálogo.`);
+      await loadAll();
+    } catch {
+      setStatusMessage('Falha de comunicação ao excluir música do catálogo.');
+    } finally {
+      setDeletingTrackId(null);
+    }
+  };
+
   const [mesaUrl, setMesaUrl] = useState(`https://app.spotke.com.br/m/${barSlug}`);
 
   useEffect(() => {
@@ -220,8 +261,9 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
       )}
 
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Gestão da Fila */}
-        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 lg:col-span-7">
+        {/* Coluna esquerda: Fila do Karaokê + Catálogo do Bar */}
+        <div className="space-y-6 lg:col-span-7">
+          <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-extrabold text-white">Fila do Karaokê</h2>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold text-emerald-300">
@@ -329,10 +371,85 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
                     </button>
                   </div>
                 </div>
-              ))
+                ))
+              )}
+            </div>
+          </section>
+
+          <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-extrabold text-white">
+                Catálogo do Bar ({catalog.length})
+              </h2>
+              <span className="text-xs text-zinc-400">
+                Exclua músicas de teste para limpar a busca e o Player
+              </span>
+            </div>
+
+            {catalog.length === 0 ? (
+              <p className="text-sm text-zinc-500">Nenhuma música disponível neste bar.</p>
+            ) : (
+              <div className="space-y-2">
+                {catalog.map((track) => (
+                  <div
+                    key={track.trackId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-white">{track.title}</p>
+                        <span
+                          className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                            track.hasRealAudio
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-zinc-800 text-zinc-300'
+                          }`}
+                        >
+                          {track.hasRealAudio ? 'Áudio Real' : 'Demo'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-400">
+                        {track.artistDisplay} · {track.genre}
+                        {track.musicalKey ? ` · ${track.musicalKey}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5 text-xs">
+                      {confirmDeleteTrackId === track.trackId ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={deletingTrackId === track.trackId}
+                            onClick={() => void handleDeleteCatalogTrack(track)}
+                            className="cursor-pointer rounded-lg bg-rose-500 px-2.5 py-1 font-extrabold text-white hover:bg-rose-400 disabled:opacity-50"
+                          >
+                            {deletingTrackId === track.trackId ? 'Excluindo...' : 'Confirmar'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingTrackId === track.trackId}
+                            onClick={() => setConfirmDeleteTrackId(null)}
+                            className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 font-bold text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                          >
+                            Cancelar
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteTrackId(track.trackId)}
+                          className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 font-bold text-rose-400 hover:border-rose-500/50 hover:text-rose-300"
+                        >
+                          Excluir
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
-          </div>
-        </section>
+          </section>
+        </div>
 
         {/* Coluna direita: Pareamento TV Box + Banners + QR Code */}
         <div className="space-y-6 lg:col-span-5">

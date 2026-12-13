@@ -294,6 +294,48 @@ export class BarOperationsService {
   }
 
   /**
+   * Remove uma faixa do catálogo dos bares, cancela pedidos ativos dela na fila
+   * e promove a próxima música se ela estiver tocando no palco.
+   */
+  removeTrack(trackId: string): boolean {
+    if (!this.tracks.has(trackId)) {
+      return false;
+    }
+
+    this.tracks.delete(trackId);
+
+    const affectedBarIds = new Set<string>();
+    for (const item of this.queue) {
+      if (
+        item.trackId === trackId &&
+        (item.status === 'playing' ||
+          item.status === 'queued' ||
+          item.status === 'pending_approval')
+      ) {
+        item.status = 'canceled';
+        affectedBarIds.add(item.barId);
+      }
+    }
+
+    for (const barId of affectedBarIds) {
+      this.promoteNextIfIdle(barId);
+      void this.broadcaster.publish(barId, 'queue.updated', {
+        action: 'track_deleted',
+        trackId,
+      });
+    }
+
+    for (const bar of this.bars.values()) {
+      void this.broadcaster.publish(bar.id, 'catalog.updated', {
+        action: 'deleted',
+        trackId,
+      });
+    }
+
+    return true;
+  }
+
+  /**
    * Retorna todas as TVs pareadas na plataforma (usado para monitoramento operacional).
    */
   listAllDevices(): Array<Omit<BarDeviceRecord, 'deviceTokenHash'> & { barName: string }> {

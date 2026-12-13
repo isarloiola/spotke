@@ -13,3 +13,17 @@ export async function GET(
     return handleApiError(err);
   }
 }
+
+export async function DELETE(
+  _request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  try {
+    const { id } = await context.params;
+    const service = getComposerPortalService();
+    const result = await service.deleteTrack(id);
+    return jsonOk(result);
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
