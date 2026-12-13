@@ -174,10 +174,11 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
     await loadAll();
   };
 
-  const mesaUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/m/${barSlug}`
-      : `https://app.spotke.com.br/m/${barSlug}`;
+  const [mesaUrl, setMesaUrl] = useState(`https://app.spotke.com.br/m/${barSlug}`);
+
+  useEffect(() => {
+    setMesaUrl(`${window.location.origin}/m/${barSlug}`);
+  }, [barSlug]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-6 py-8">
