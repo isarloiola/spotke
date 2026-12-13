@@ -25,6 +25,7 @@ export interface LocalGpuAnalysisResult {
   detectedMusicalKey: string;
   detectedBpm: number;
   waveformPeaks: number[];
+  alignmentMethod?: string | null;
   lyrics: LyricsDocument;
   usedGpu: boolean;
   segmentSize: number;

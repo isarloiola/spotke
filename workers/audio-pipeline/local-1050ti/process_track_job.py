@@ -9,6 +9,7 @@ Worker local GPU (GTX 1050 Ti / CUDA 12.1) para processamento real de uma faixa 
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
@@ -305,6 +306,245 @@ def align_lyrics_with_vocal_activity(
     }
 
 
+def _release_torch_memory() -> None:
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def build_lyrics_from_aligned_segments(
+    raw_lines: Sequence[str],
+    aligned_segments: Sequence[Any],
+    track_id: str,
+    duration_ms: int,
+    *,
+    language: str = "pt-BR",
+) -> dict[str, Any]:
+    """
+    Converte segmentos/palavras retornados pelo `stable-ts` para `lyrics.json` v1,
+    preservando os versos originais do compositor e garantindo tempos crescentes sem sobreposicao.
+    """
+    if duration_ms <= 0:
+        raise ValueError("duration_ms deve ser positivo")
+
+    clean_lines = [line.strip() for line in raw_lines if line.strip()]
+    if not clean_lines:
+        clean_lines = ["Instrumental"]
+
+    def extract_word_dicts(seg: Any) -> list[dict[str, Any]]:
+        raw_words = seg.get("words", []) if isinstance(seg, dict) else getattr(seg, "words", [])
+        out: list[dict[str, Any]] = []
+        for w in raw_words or []:
+            if isinstance(w, dict):
+                tok = str(w.get("word") or w.get("text") or "").strip()
+                st = w.get("start")
+                en = w.get("end")
+            else:
+                tok = str(getattr(w, "word", None) or getattr(w, "text", None) or "").strip()
+                st = getattr(w, "start", None)
+                en = getattr(w, "end", None)
+            if not tok:
+                continue
+            st_ms = int(round(float(st) * 1000)) if st is not None else None
+            en_ms = int(round(float(en) * 1000)) if en is not None else None
+            out.append({"text": tok, "startMs": st_ms, "endMs": en_ms})
+        return out
+
+    def extract_seg_bounds(seg: Any) -> tuple[int | None, int | None]:
+        st = seg.get("start") if isinstance(seg, dict) else getattr(seg, "start", None)
+        en = seg.get("end") if isinstance(seg, dict) else getattr(seg, "end", None)
+        st_ms = int(round(float(st) * 1000)) if st is not None else None
+        en_ms = int(round(float(en) * 1000)) if en is not None else None
+        return st_ms, en_ms
+
+    per_seg_words = [extract_word_dicts(seg) for seg in aligned_segments]
+    same_line_count = len(aligned_segments) == len(clean_lines)
+
+    flat_words: list[dict[str, Any]] = [w for seg_w in per_seg_words for w in seg_w]
+    flat_cursor = 0
+
+    lines_out: list[dict[str, Any]] = []
+    prev_end_ms = 0
+
+    for idx, line_text in enumerate(clean_lines):
+        tokens = [tok for tok in re.split(r"\s+", line_text) if tok] or [line_text]
+
+        if same_line_count:
+            seg = aligned_segments[idx]
+            seg_st, seg_en = extract_seg_bounds(seg)
+            raw_matched = per_seg_words[idx]
+        else:
+            seg_st, seg_en = (None, None)
+            raw_matched = flat_words[flat_cursor : flat_cursor + len(tokens)]
+            flat_cursor += len(tokens)
+
+        timed_starts = [w["startMs"] for w in raw_matched if w["startMs"] is not None]
+        timed_ends = [w["endMs"] for w in raw_matched if w["endMs"] is not None]
+
+        line_start = (
+            min(timed_starts)
+            if timed_starts
+            else (seg_st if seg_st is not None else prev_end_ms + 40)
+        )
+        line_end = (
+            max(timed_ends)
+            if timed_ends
+            else (seg_en if seg_en is not None else line_start + max(400, len(tokens) * 320))
+        )
+
+        # Limites e monotonicidade estrita
+        line_start = max(prev_end_ms, min(duration_ms - 150, line_start))
+        line_end = min(duration_ms, max(line_start + 150, line_end))
+
+        words_out: list[dict[str, Any]] = []
+        word_cursor = line_start
+        chars_total = sum(max(1, len(t)) for t in tokens)
+
+        for tok_i, token in enumerate(tokens):
+            aligned_w = raw_matched[tok_i] if tok_i < len(raw_matched) else None
+            w_t0 = aligned_w["startMs"] if aligned_w and aligned_w["startMs"] is not None else None
+            w_t1 = aligned_w["endMs"] if aligned_w and aligned_w["endMs"] is not None else None
+
+            if w_t0 is None or w_t1 is None:
+                prop_span = max(len(tokens), line_end - line_start)
+                w_len = max(1, int(prop_span * (max(1, len(token)) / max(1, chars_total))))
+                t0 = min(word_cursor, line_end)
+                t1 = line_end if tok_i == len(tokens) - 1 else min(line_end, t0 + w_len)
+            else:
+                t0 = max(line_start, min(line_end, w_t0))
+                t0 = max(word_cursor, min(line_end, t0))
+                t1 = max(t0, min(line_end, w_t1))
+                if tok_i == len(tokens) - 1:
+                    t1 = max(t1, line_end)
+
+            words_out.append({"text": token, "t0": t0, "t1": max(t0, t1)})
+            word_cursor = min(line_end, max(t0, t1))
+
+        section = "refrao" if "refr" in line_text.lower() else f"verso-{(idx // 4) + 1}"
+        lines_out.append(
+            {
+                "index": idx,
+                "section": section,
+                "startMs": line_start,
+                "endMs": line_end,
+                "text": line_text,
+                "words": words_out,
+            }
+        )
+        prev_end_ms = line_end
+
+    breaks: list[dict[str, Any]] = []
+    if lines_out and lines_out[0]["startMs"] >= 2_000:
+        breaks.append({"startMs": 0, "endMs": lines_out[0]["startMs"], "showCountdown": True})
+
+    for i in range(len(lines_out) - 1):
+        cur_end = lines_out[i]["endMs"]
+        next_start = lines_out[i + 1]["startMs"]
+        if next_start - cur_end >= 5_000:
+            breaks.append({"startMs": cur_end, "endMs": next_start, "showCountdown": True})
+
+    return {
+        "schemaVersion": 1,
+        "trackId": track_id,
+        "language": language,
+        "durationMs": duration_ms,
+        "instrumentalBreaks": breaks,
+        "lines": lines_out,
+    }
+
+
+def _run_forced_alignment_whisper(
+    vocals_path: Path,
+    raw_lyrics: str,
+    track_id: str,
+    duration_ms: int,
+    models_dir: Path,
+    status_file: Path,
+    waveform_peaks: Sequence[float],
+    *,
+    used_gpu: bool,
+) -> tuple[dict[str, Any], str]:
+    raw_lines = [line.strip() for line in raw_lyrics.splitlines() if line.strip()]
+    if not raw_lines:
+        raw_lines = ["Instrumental"]
+
+    _write_status(
+        status_file,
+        "aligning",
+        91,
+        "Sincronizando letra e voz automaticamente com IA (Whisper small)...",
+        used_gpu=used_gpu,
+    )
+
+    try:
+        import stable_whisper
+        import torch
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        clean_text = "\n".join(raw_lines)
+        model = None
+        try:
+            model = stable_whisper.load_model(
+                "small",
+                device=device,
+                download_root=str(models_dir),
+            )
+            result = model.align(
+                str(vocals_path),
+                clean_text,
+                language="pt",
+                original_split=True,
+                fp16=False,
+            )
+        except RuntimeError:
+            if device == "cuda":
+                del model
+                model = None
+                _release_torch_memory()
+                model = stable_whisper.load_model(
+                    "small",
+                    device="cpu",
+                    download_root=str(models_dir),
+                )
+                result = model.align(
+                    str(vocals_path),
+                    clean_text,
+                    language="pt",
+                    original_split=True,
+                    fp16=False,
+                )
+            else:
+                raise
+        finally:
+            if model is not None:
+                del model
+            _release_torch_memory()
+
+        if result is not None and getattr(result, "segments", None):
+            doc = build_lyrics_from_aligned_segments(
+                raw_lines,
+                result.segments,
+                track_id,
+                duration_ms,
+            )
+            return doc, "whisper-forced-align"
+    except Exception:
+        _release_torch_memory()
+
+    fallback_doc = align_lyrics_with_vocal_activity(
+        raw_lyrics,
+        track_id,
+        duration_ms,
+        waveform_peaks,
+    )
+    return fallback_doc, "vocal-activity-fallback"
+
+
 def _write_status(
     status_file: Path,
     stage: str,
@@ -387,6 +627,8 @@ def _run_audio_separator_gpu(
             separator.load_model(model_filename="UVR-MDX-NET-Inst_HQ_3.onnx")
             separator.separate(str(input_path))
             inst_wav, voc_wav = _locate_separated_stems(sep_dir)
+            del separator
+            _release_torch_memory()
             return inst_wav, voc_wav, segment_size, used_gpu
         except Exception as exc:  # pragma: no cover - depende da GPU local
             last_err = exc
@@ -600,12 +842,16 @@ def main() -> int:
             # Analisa os WAVs originais antes de sair do TemporaryDirectory (evita depender de decoder m4a)
             detected_key, detected_bpm, waveform_peaks = _analyze_audio_features(inst_src, voc_src)
 
-        lyrics_doc = align_lyrics_with_vocal_activity(
-            raw_lyrics,
-            args.track_id,
-            duration_ms,
-            waveform_peaks,
-        )
+            lyrics_doc, alignment_method = _run_forced_alignment_whisper(
+                voc_src,
+                raw_lyrics,
+                args.track_id,
+                duration_ms,
+                models_dir,
+                status_file,
+                waveform_peaks,
+                used_gpu=used_gpu,
+            )
 
         analysis_payload = {
             "trackId": args.track_id,
@@ -615,6 +861,7 @@ def main() -> int:
             "detectedMusicalKey": detected_key,
             "detectedBpm": detected_bpm,
             "waveformPeaks": waveform_peaks,
+            "alignmentMethod": alignment_method,
             "lyrics": lyrics_doc,
             "usedGpu": used_gpu,
             "segmentSize": segment_size,

@@ -10,6 +10,7 @@ if str(LOCAL_KIT_ROOT) not in sys.path:
 
 from process_track_job import (  # noqa: E402
     align_lyrics_with_vocal_activity,
+    build_lyrics_from_aligned_segments,
     compute_waveform_peaks_from_samples,
     detect_musical_key_from_chroma,
 )
@@ -62,6 +63,50 @@ class Local1050TiWorkerTests(unittest.TestCase):
                 doc["lines"][i]["startMs"],
                 doc["lines"][i - 1]["endMs"],
             )
+
+    def test_build_lyrics_from_aligned_segments_preserves_words_and_fixes_overlaps(self) -> None:
+        raw_lines = ["Santo es o Senhor", "Refrao: Toda terra canta"]
+        # Simula segmentos vindos do stable-ts com pequena sobreposicao e palavra de duracao zero
+        aligned_segments = [
+            {
+                "start": 3.0,
+                "end": 6.5,
+                "words": [
+                    {"word": "Santo", "start": 3.0, "end": 3.8},
+                    {"word": "es", "start": 3.8, "end": 3.8},
+                    {"word": "o", "start": 4.0, "end": 4.5},
+                    {"word": "Senhor", "start": 4.6, "end": 6.5},
+                ],
+            },
+            {
+                "start": 6.2,
+                "end": 14.0,
+                "words": [
+                    {"word": "Refrao:", "start": 12.0, "end": 12.6},
+                    {"word": "Toda", "start": 12.7, "end": 13.1},
+                    {"word": "terra", "start": 13.2, "end": 13.6},
+                    {"word": "canta", "start": 13.6, "end": 14.0},
+                ],
+            },
+        ]
+        doc = build_lyrics_from_aligned_segments(
+            raw_lines,
+            aligned_segments,
+            "11111111-1111-4111-8111-111111111101",
+            20_000,
+        )
+        self.assertEqual(len(doc["lines"]), 2)
+        self.assertEqual(doc["lines"][0]["startMs"], 3_000)
+        self.assertEqual(doc["lines"][0]["endMs"], 6_500)
+        # Segundo verso comeca em 12s -> gera intro (0..3s) e pausa longa (6.5s..12s)
+        self.assertEqual(doc["lines"][1]["startMs"], 12_000)
+        self.assertGreaterEqual(len(doc["instrumentalBreaks"]), 2)
+        for line in doc["lines"]:
+            prev_t0 = line["startMs"]
+            for w in line["words"]:
+                self.assertGreaterEqual(w["t0"], prev_t0)
+                self.assertGreaterEqual(w["t1"], w["t0"])
+                prev_t0 = w["t0"]
 
 
 if __name__ == "__main__":

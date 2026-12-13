@@ -22,6 +22,7 @@ export interface LyricsSyncStudioProps {
   detectedBpm?: number | null;
   lufsIntegrated?: number | null;
   waveformPeaks?: number[] | null;
+  alignmentMethod?: string | null;
   lyrics: LyricsDocument;
   onChange: (next: LyricsDocument) => void;
   onSave: () => Promise<void> | void;
@@ -40,6 +41,7 @@ export function LyricsSyncStudio({
   detectedBpm,
   lufsIntegrated,
   waveformPeaks,
+  alignmentMethod,
   lyrics,
   onChange,
   onSave,
@@ -361,6 +363,11 @@ export function LyricsSyncStudio({
           >
             {hasRealAudio ? 'Áudio Real Separado (GPU)' : 'Faixa Demonstração'}
           </span>
+          {alignmentMethod === 'whisper-forced-align' && (
+            <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-bold text-sky-300">
+              Sincronizado por IA (Whisper)
+            </span>
+          )}
           {detectedMusicalKey && (
             <span className="text-zinc-300">
               Tom detectado: <strong className="text-amber-300">{detectedMusicalKey}</strong>

@@ -39,6 +39,7 @@ interface ComposerTrackView {
   detectedMusicalKey?: string | null;
   detectedBpm?: number | null;
   waveformPeaks?: number[] | null;
+  alignmentMethod?: string | null;
   hasRealAudio?: boolean;
   processingProgress?: ProcessingProgressView | null;
   status: string;
@@ -210,9 +211,13 @@ export function ComposerPortalClient() {
           setActiveTab('review');
           setFeedback({
             type: 'ok',
-            text: `Separação concluída na GTX 1050 Ti! Tom detectado: ${
-              updated.detectedMusicalKey ?? 'Original'
-            } · ${updated.detectedBpm ?? '--'} BPM.`,
+            text: `Separação concluída na GTX 1050 Ti! ${
+              updated.alignmentMethod === 'whisper-forced-align'
+                ? 'Letra pré-sincronizada automaticamente por IA (Whisper) · '
+                : ''
+            }Tom detectado: ${updated.detectedMusicalKey ?? 'Original'} · ${
+              updated.detectedBpm ?? '--'
+            } BPM.`,
           });
         } else if (updated.status === 'draft' && updated.processingProgress?.stage === 'failed') {
           setProcessingTrackId(null);
@@ -822,6 +827,7 @@ export function ComposerPortalClient() {
                   detectedBpm={selectedTrack.detectedBpm}
                   lufsIntegrated={selectedTrack.lufsIntegrated}
                   waveformPeaks={selectedTrack.waveformPeaks}
+                  alignmentMethod={selectedTrack.alignmentMethod}
                   lyrics={draftLyrics}
                   onChange={setDraftLyrics}
                   onSave={handleSaveLyrics}

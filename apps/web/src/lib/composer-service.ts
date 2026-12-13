@@ -63,6 +63,7 @@ export interface ComposerTrackRecord {
   detectedMusicalKey: string | null;
   detectedBpm: number | null;
   waveformPeaks: number[] | null;
+  alignmentMethod: string | null;
   hasRealAudio: boolean;
   rawLyricsText: string;
   hasSeparateInstrumental: boolean;
@@ -142,6 +143,7 @@ export class ComposerPortalService {
       detectedMusicalKey: 'Sol Maior (G)',
       detectedBpm: 92,
       waveformPeaks: null,
+      alignmentMethod: null,
       hasRealAudio: false,
       rawLyricsText: rawLyrics,
       hasSeparateInstrumental: false,
@@ -234,6 +236,7 @@ export class ComposerPortalService {
       detectedMusicalKey: null,
       detectedBpm: null,
       waveformPeaks: null,
+      alignmentMethod: null,
       hasRealAudio: false,
       rawLyricsText: input.rawLyricsText,
       hasSeparateInstrumental: input.hasSeparateInstrumental ?? false,
@@ -289,6 +292,7 @@ export class ComposerPortalService {
     track.musicalKey = analysis.detectedMusicalKey;
     track.defaultPitchSemitones = 0;
     track.waveformPeaks = analysis.waveformPeaks;
+    track.alignmentMethod = analysis.alignmentMethod ?? null;
     track.hasRealAudio = true;
     track.instrumentalKey = `tracks/${track.id}/instrumental.m4a`;
     track.vocalsKey = `tracks/${track.id}/vocals.m4a`;
