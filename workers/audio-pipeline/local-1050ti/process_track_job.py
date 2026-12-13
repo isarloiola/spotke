@@ -1,0 +1,571 @@
+"""
+Worker local GPU (GTX 1050 Ti / CUDA 12.1) para processamento real de uma faixa do Spotke:
+1) Medicao de duracao real (ffprobe)
+2) Separacao de voz x instrumental com UVR-MDX-NET-Inst_HQ_3.onnx (fallback segment 256 -> 128)
+3) Normalizacao compartilhada para -14 LUFS / -1.0 dBTP (FFmpeg -> instrumental.m4a e vocals.m4a)
+4) Deteccao automatica de Tom + BPM + Waveform RMS + pre-alinhamento por atividade vocal (librosa)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+from typing import Any, Sequence
+
+PIPELINE_SRC = Path(__file__).resolve().parents[1] / "src"
+if str(PIPELINE_SRC) not in sys.path:
+    sys.path.insert(0, str(PIPELINE_SRC))
+
+from spotke_pipeline.loudness import (  # noqa: E402
+    build_apply_gain_and_encode_cmd,
+    build_loudnorm_measure_cmd,
+    compute_shared_stem_gain_db,
+    parse_ffmpeg_loudnorm_json,
+    probe_audio_duration_ms,
+)
+
+# Perfis tonais de Krumhansl-Schmuckler (C..B)
+KRUMHANSL_MAJOR = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
+KRUMHANSL_MINOR = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+
+MAJOR_KEY_NAMES_PT = (
+    "Do Maior (C)",
+    "Do# Maior (C#)",
+    "Re Maior (D)",
+    "Mib Maior (Eb)",
+    "Mi Maior (E)",
+    "Fa Maior (F)",
+    "Fa# Maior (F#)",
+    "Sol Maior (G)",
+    "Lab Maior (Ab)",
+    "La Maior (A)",
+    "Sib Maior (Bb)",
+    "Si Maior (B)",
+)
+
+MINOR_KEY_NAMES_PT = (
+    "Do Menor (Cm)",
+    "Do# Menor (C#m)",
+    "Re Menor (Dm)",
+    "Mib Menor (Ebm)",
+    "Mi Menor (Em)",
+    "Fa Menor (Fm)",
+    "Fa# Menor (F#m)",
+    "Sol Menor (Gm)",
+    "Lab Menor (Abm)",
+    "La Menor (Am)",
+    "Sib Menor (Bbm)",
+    "Si Menor (Bm)",
+)
+
+
+def _pearson_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
+    n = len(xs)
+    if n == 0 or len(ys) != n:
+        return -1.0
+    mean_x = sum(xs) / n
+    mean_y = sum(ys) / n
+    num = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+    den_x = math.sqrt(sum((x - mean_x) ** 2 for x in xs))
+    den_y = math.sqrt(sum((y - mean_y) ** 2 for y in ys))
+    if den_x <= 1e-12 or den_y <= 1e-12:
+        return -1.0
+    return num / (den_x * den_y)
+
+
+def detect_musical_key_from_chroma(chroma_means: Sequence[float]) -> str:
+    """Identifica o tom musical mais provavel a partir de um vetor de 12 classes de altura."""
+    if len(chroma_means) != 12:
+        raise ValueError("chroma_means deve possuir 12 valores (C..B).")
+
+    best_score = -2.0
+    best_label = "Original"
+
+    for shift in range(12):
+        rotated = [float(chroma_means[(i + shift) % 12]) for i in range(12)]
+        maj_score = _pearson_corr(rotated, KRUMHANSL_MAJOR)
+        if maj_score > best_score:
+            best_score = maj_score
+            best_label = MAJOR_KEY_NAMES_PT[shift]
+
+        min_score = _pearson_corr(rotated, KRUMHANSL_MINOR)
+        if min_score > best_score:
+            best_score = min_score
+            best_label = MINOR_KEY_NAMES_PT[shift]
+
+    return best_label
+
+
+def compute_waveform_peaks_from_samples(
+    samples: Sequence[float],
+    num_bins: int = 400,
+) -> list[float]:
+    """Calcula `num_bins` picos RMS normalizados (0..1) a partir de amostras mono."""
+    if num_bins <= 0:
+        raise ValueError("num_bins deve ser positivo.")
+    total = len(samples)
+    if total == 0:
+        return [0.0] * num_bins
+
+    raw_rms: list[float] = []
+    for b in range(num_bins):
+        start = int((b * total) / num_bins)
+        end = max(start + 1, int(((b + 1) * total) / num_bins))
+        end = min(end, total)
+        count = max(1, end - start)
+        sq_sum = 0.0
+        for idx in range(start, end):
+            val = float(samples[idx])
+            sq_sum += val * val
+        raw_rms.append(math.sqrt(sq_sum / count))
+
+    peak_max = max(raw_rms) if raw_rms else 0.0
+    if peak_max <= 1e-9:
+        return [0.0] * num_bins
+
+    return [round(min(1.0, max(0.0, val / peak_max)), 3) for val in raw_rms]
+
+
+def align_lyrics_with_vocal_activity(
+    raw_lyrics_text: str,
+    track_id: str,
+    duration_ms: int,
+    waveform_peaks: Sequence[float],
+    *,
+    language: str = "pt-BR",
+) -> dict[str, Any]:
+    """
+    Pre-alinha a letra usando a energia do stem vocal separado para respeitar
+    a introducao real e pausas instrumentais longas (> 5s).
+    """
+    if duration_ms <= 0:
+        raise ValueError("duration_ms deve ser positivo.")
+
+    raw_lines = [line.strip() for line in raw_lyrics_text.splitlines() if line.strip()]
+    if not raw_lines:
+        raw_lines = ["Instrumental"]
+
+    bins_count = len(waveform_peaks)
+    bin_ms = duration_ms / bins_count if bins_count > 0 else duration_ms
+    threshold = 0.12
+
+    # 1. Detecta blocos continuos de atividade vocal
+    active_segments: list[tuple[int, int]] = []
+    if bins_count > 0 and max(waveform_peaks) >= threshold:
+        in_seg = False
+        seg_start_bin = 0
+        for idx, val in enumerate(waveform_peaks):
+            if val >= threshold and not in_seg:
+                in_seg = True
+                seg_start_bin = idx
+            elif val < threshold and in_seg:
+                in_seg = False
+                active_segments.append(
+                    (int(seg_start_bin * bin_ms), int(idx * bin_ms)),
+                )
+        if in_seg:
+            active_segments.append((int(seg_start_bin * bin_ms), duration_ms))
+
+    # Mescla segmentos separados por silêncio curto (< 5000ms)
+    merged_segments: list[tuple[int, int]] = []
+    for seg_start, seg_end in active_segments:
+        if not merged_segments:
+            merged_segments.append((seg_start, seg_end))
+        else:
+            prev_start, prev_end = merged_segments[-1]
+            if seg_start - prev_end < 5_000:
+                merged_segments[-1] = (prev_start, max(prev_end, seg_end))
+            else:
+                merged_segments.append((seg_start, seg_end))
+
+    # Filtra segmentos minusculos (< 1200ms) e garante cobertura valida
+    vocal_windows = [
+        (max(0, s), min(duration_ms, e))
+        for s, e in merged_segments
+        if e - s >= 1_200
+    ]
+
+    if not vocal_windows:
+        intro_fallback = min(2_500, duration_ms // 8)
+        vocal_windows = [(intro_fallback, duration_ms)]
+
+    # Garante tempo minimo por linha no total de janelas
+    total_window_ms = sum(e - s for s, e in vocal_windows)
+    min_needed = len(raw_lines) * 350
+    if total_window_ms < min_needed:
+        vocal_windows = [(0, duration_ms)]
+        total_window_ms = duration_ms
+
+    # Constrói pausas instrumentais reais nas lacunas >= 2000ms (intro) ou >= 5000ms (entre janelas)
+    breaks: list[dict[str, Any]] = []
+    first_start = vocal_windows[0][0]
+    if first_start >= 2_000:
+        breaks.append({"startMs": 0, "endMs": first_start, "showCountdown": True})
+
+    for idx in range(len(vocal_windows) - 1):
+        gap_start = vocal_windows[idx][1]
+        gap_end = vocal_windows[idx + 1][0]
+        if gap_end - gap_start >= 5_000:
+            breaks.append({"startMs": gap_start, "endMs": gap_end, "showCountdown": True})
+
+    # Distribui os versos pelas janelas vocais proporcionalmente ao peso de cada verso
+    total_chars = sum(max(1, len(l)) for l in raw_lines)
+    window_shares: list[int] = []
+    assigned = 0
+    for w_idx, (ws, we) in enumerate(vocal_windows):
+        if w_idx == len(vocal_windows) - 1:
+            count = max(0, len(raw_lines) - assigned)
+        else:
+            ratio = (we - ws) / max(1, total_window_ms)
+            count = max(1, round(len(raw_lines) * ratio))
+            remaining_windows = len(vocal_windows) - w_idx - 1
+            count = min(count, max(0, len(raw_lines) - assigned - remaining_windows))
+        window_shares.append(count)
+        assigned += count
+
+    lines_out: list[dict[str, Any]] = []
+    line_cursor = 0
+
+    for w_idx, (ws, we) in enumerate(vocal_windows):
+        count = window_shares[w_idx]
+        if count <= 0:
+            continue
+        subset = raw_lines[line_cursor : line_cursor + count]
+        line_cursor += count
+
+        subset_chars = sum(max(1, len(l)) for l in subset)
+        span_ms = max(count * 350, we - ws)
+        t_cursor = ws
+
+        for local_i, line_text in enumerate(subset):
+            global_idx = len(lines_out)
+            share = max(1, len(line_text)) / max(1, subset_chars)
+            line_len = max(300, int(span_ms * share))
+            start_ms = min(t_cursor, max(0, duration_ms - 150))
+            if local_i == len(subset) - 1:
+                end_ms = min(duration_ms, max(start_ms + 200, we))
+            else:
+                end_ms = min(we, max(start_ms + 200, start_ms + line_len - 40))
+
+            if end_ms <= start_ms:
+                end_ms = min(duration_ms, start_ms + 150)
+
+            tokens = [tok for tok in re.split(r"\s+", line_text) if tok] or [line_text]
+            words_span = max(len(tokens), end_ms - start_ms)
+            word_chars = sum(max(1, len(t)) for t in tokens)
+            w_cursor = start_ms
+            words_out: list[dict[str, Any]] = []
+
+            for tok_i, token in enumerate(tokens):
+                w_share = max(1, len(token)) / max(1, word_chars)
+                w_len = max(1, int(words_span * w_share))
+                t0 = min(w_cursor, max(start_ms, end_ms - 1))
+                t1 = end_ms if tok_i == len(tokens) - 1 else min(end_ms, t0 + w_len)
+                if t1 < t0:
+                    t1 = t0
+                words_out.append({"text": token, "t0": t0, "t1": t1})
+                w_cursor = min(end_ms, t1 + 1)
+
+            section = "refrao" if "refr" in line_text.lower() else f"verso-{(global_idx // 4) + 1}"
+            lines_out.append(
+                {
+                    "index": global_idx,
+                    "section": section,
+                    "startMs": start_ms,
+                    "endMs": end_ms,
+                    "text": line_text,
+                    "words": words_out,
+                }
+            )
+            t_cursor = min(we, end_ms + 40)
+
+    # Garantia final estrita contra sobreposicao / limites
+    for i, line in enumerate(lines_out):
+        if i > 0 and line["startMs"] < lines_out[i - 1]["endMs"]:
+            line["startMs"] = min(duration_ms - 100, lines_out[i - 1]["endMs"] + 20)
+            if line["endMs"] <= line["startMs"]:
+                line["endMs"] = min(duration_ms, line["startMs"] + 100)
+
+    return {
+        "schemaVersion": 1,
+        "trackId": track_id,
+        "language": language,
+        "durationMs": duration_ms,
+        "instrumentalBreaks": breaks,
+        "lines": lines_out,
+    }
+
+
+def _write_status(
+    status_file: Path,
+    stage: str,
+    percent: int,
+    message: str,
+    *,
+    used_gpu: bool = False,
+    error: str | None = None,
+) -> None:
+    payload = {
+        "stage": stage,
+        "percent": percent,
+        "message": message,
+        "usedGpu": used_gpu,
+        "error": error,
+    }
+    tmp = status_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, status_file)
+
+
+def _locate_separated_stems(sep_dir: Path) -> tuple[Path, Path]:
+    wavs = sorted(sep_dir.glob("*.wav"))
+    inst_path: Path | None = None
+    voc_path: Path | None = None
+
+    for candidate in wavs:
+        lower = candidate.name.lower()
+        if "instrumental" in lower or "no_vocals" in lower:
+            inst_path = candidate
+        elif "vocal" in lower:
+            voc_path = candidate
+
+    if inst_path is None or voc_path is None:
+        raise RuntimeError(
+            f"Nao foi possivel localizar os dois stems separados em {sep_dir}. Encontrados: {[w.name for w in wavs]}"
+        )
+    return inst_path, voc_path
+
+
+def _run_audio_separator_gpu(
+    input_path: Path,
+    sep_dir: Path,
+    models_dir: Path,
+    status_file: Path,
+) -> tuple[Path, Path, int, bool]:
+    import torch
+    from audio_separator.separator import Separator
+
+    used_gpu = bool(torch.cuda.is_available())
+    last_err: Exception | None = None
+
+    for segment_size in (256, 128):
+        if sep_dir.exists():
+            shutil.rmtree(sep_dir, ignore_errors=True)
+        sep_dir.mkdir(parents=True, exist_ok=True)
+
+        if segment_size == 128:
+            _write_status(
+                status_file,
+                "separating",
+                35,
+                "Ajustando memoria da GTX 1050 Ti (segment_size=128)...",
+                used_gpu=used_gpu,
+            )
+
+        try:
+            separator = Separator(
+                model_file_dir=str(models_dir),
+                output_dir=str(sep_dir),
+                output_format="WAV",
+                mdx_params={
+                    "hop_length": 1024,
+                    "segment_size": segment_size,
+                    "overlap": 0.25,
+                    "batch_size": 1,
+                    "enable_denoise": False,
+                },
+            )
+            separator.load_model(model_filename="UVR-MDX-NET-Inst_HQ_3.onnx")
+            separator.separate(str(input_path))
+            inst_wav, voc_wav = _locate_separated_stems(sep_dir)
+            return inst_wav, voc_wav, segment_size, used_gpu
+        except Exception as exc:  # pragma: no cover - depende da GPU local
+            last_err = exc
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    raise RuntimeError(f"Falha ao separar voz e instrumental: {last_err}") from last_err
+
+
+def _analyze_audio_features(
+    instrumental_path: Path,
+    vocals_path: Path,
+) -> tuple[str, int, list[float]]:
+    import librosa
+    import numpy as np
+
+    # Carrega apenas ate 120s do instrumental para detectar tom e BPM rapidamente
+    y_inst, sr_inst = librosa.load(str(instrumental_path), sr=22050, mono=True, duration=120.0)
+    if len(y_inst) == 0:
+        detected_key = "Original"
+        detected_bpm = 100
+    else:
+        chroma = librosa.feature.chroma_cqt(y=y_inst, sr=sr_inst)
+        chroma_means = np.mean(chroma, axis=1).tolist()
+        detected_key = detect_musical_key_from_chroma(chroma_means)
+
+        tempo, _ = librosa.beat.beat_track(y=y_inst, sr=sr_inst)
+        tempo_val = float(np.atleast_1d(tempo)[0])
+        detected_bpm = max(40, min(220, int(round(tempo_val)))) if tempo_val > 0 else 100
+
+    # Carrega o vocal completo em 8 kHz mono (leve mesmo para musicas de 10 minutos)
+    y_voc, _ = librosa.load(str(vocals_path), sr=8000, mono=True)
+    waveform_peaks = compute_waveform_peaks_from_samples(y_voc.tolist(), num_bins=400)
+
+    return detected_key, detected_bpm, waveform_peaks
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Worker local GTX 1050 Ti Spotke")
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--track-id", required=True)
+    parser.add_argument("--lyrics-file", required=True)
+    parser.add_argument("--status-file", required=True)
+    parser.add_argument("--models-dir", required=True)
+    parser.add_argument("--provided-instrumental", required=False)
+    args = parser.parse_args()
+
+    input_path = Path(args.input).resolve()
+    output_dir = Path(args.output_dir).resolve()
+    lyrics_file = Path(args.lyrics_file).resolve()
+    status_file = Path(args.status_file).resolve()
+    models_dir = Path(args.models_dir).resolve()
+    provided_inst = Path(args.provided_instrumental).resolve() if args.provided_instrumental else None
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    models_dir.mkdir(parents=True, exist_ok=True)
+    status_file.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        raw_lyrics = lyrics_file.read_text(encoding="utf-8")
+
+        _write_status(status_file, "probing", 8, "Lendo duracao real do audio (ffprobe)...")
+        duration_ms = probe_audio_duration_ms(input_path)
+
+        with tempfile.TemporaryDirectory(prefix="spotke-sep-") as tmp:
+            sep_dir = Path(tmp) / "separated"
+            used_gpu = False
+            segment_size = 0
+
+            if provided_inst is not None and provided_inst.exists():
+                _write_status(
+                    status_file,
+                    "separating",
+                    45,
+                    "Usando playback instrumental enviado pelo compositor...",
+                )
+                inst_src = provided_inst
+                voc_src = input_path
+            else:
+                _write_status(
+                    status_file,
+                    "separating",
+                    20,
+                    "Separando voz x instrumental na GTX 1050 Ti (MDX-Net Inst HQ 3)...",
+                )
+                inst_src, voc_src, segment_size, used_gpu = _run_audio_separator_gpu(
+                    input_path,
+                    sep_dir,
+                    models_dir,
+                    status_file,
+                )
+
+            _write_status(
+                status_file,
+                "normalizing",
+                72,
+                "Normalizando base e guia vocal para -14 LUFS...",
+                used_gpu=used_gpu,
+            )
+
+            measure_proc = subprocess.run(
+                build_loudnorm_measure_cmd(input_path),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            measured_i, measured_tp = parse_ffmpeg_loudnorm_json(measure_proc.stderr)
+            loudness = compute_shared_stem_gain_db(measured_i, measured_tp)
+
+            inst_out = output_dir / "instrumental.m4a"
+            voc_out = output_dir / "vocals.m4a"
+
+            subprocess.run(
+                build_apply_gain_and_encode_cmd(inst_src, inst_out, loudness.applied_gain_db),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                build_apply_gain_and_encode_cmd(voc_src, voc_out, loudness.applied_gain_db),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            _write_status(
+                status_file,
+                "analyzing",
+                86,
+                "Detectando tom, BPM, forma de onda e alinhamento inicial...",
+                used_gpu=used_gpu,
+            )
+
+            # Analisa os WAVs originais antes de sair do TemporaryDirectory (evita depender de decoder m4a)
+            detected_key, detected_bpm, waveform_peaks = _analyze_audio_features(inst_src, voc_src)
+
+        lyrics_doc = align_lyrics_with_vocal_activity(
+            raw_lyrics,
+            args.track_id,
+            duration_ms,
+            waveform_peaks,
+        )
+
+        analysis_payload = {
+            "trackId": args.track_id,
+            "durationMs": duration_ms,
+            "lufsIntegrated": loudness.resulting_lufs,
+            "truePeakDbtp": loudness.resulting_true_peak_dbtp,
+            "detectedMusicalKey": detected_key,
+            "detectedBpm": detected_bpm,
+            "waveformPeaks": waveform_peaks,
+            "lyrics": lyrics_doc,
+            "usedGpu": used_gpu,
+            "segmentSize": segment_size,
+        }
+        (output_dir / "analysis.json").write_text(
+            json.dumps(analysis_payload, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        _write_status(
+            status_file,
+            "completed",
+            100,
+            "Separacao na GPU e analise concluidas!",
+            used_gpu=used_gpu,
+        )
+        return 0
+    except Exception as exc:
+        _write_status(
+            status_file,
+            "failed",
+            0,
+            f"Erro no processamento local: {exc}",
+            error=traceback.format_exc(),
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -3,3 +3,4 @@ entrada/
 saida/
 .venv/
 *.onnx
+models/

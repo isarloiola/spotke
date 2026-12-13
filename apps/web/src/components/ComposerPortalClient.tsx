@@ -2,19 +2,24 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  BPS_SCALE,
-  PITCH_MAX_SEMITONES,
-  PITCH_MIN_SEMITONES,
-  type LyricsDocument,
-} from '@spotke/shared';
-import { KaraokeLyricsView } from '@spotke/ui';
+import { BPS_SCALE, type LyricsDocument } from '@spotke/shared';
+import { formatTimecode } from '@/lib/lyrics-editor-utils';
+import { LyricsSyncStudio } from './LyricsSyncStudio';
 
 interface TrackJobView {
   id: string;
   jobType: string;
   status: string;
   fingerprintProvider?: string;
+  errorMessage?: string;
+}
+
+interface ProcessingProgressView {
+  stage: string;
+  percent: number;
+  message: string;
+  usedGpu?: boolean;
+  error?: string | null;
 }
 
 interface TrackContractView {
@@ -30,8 +35,12 @@ interface ComposerTrackView {
   artistDisplay: string;
   composerHandle: string;
   genre: string;
-  defaultPitchSemitones?: number;
   musicalKey?: string;
+  detectedMusicalKey?: string | null;
+  detectedBpm?: number | null;
+  waveformPeaks?: number[] | null;
+  hasRealAudio?: boolean;
+  processingProgress?: ProcessingProgressView | null;
   status: string;
   durationMs: number | null;
   lufsIntegrated: number | null;
@@ -41,6 +50,39 @@ interface ComposerTrackView {
   lyrics: LyricsDocument | null;
   contract: TrackContractView | null;
   jobs: TrackJobView[];
+}
+
+type SupportedAudioMime =
+  | 'audio/wav'
+  | 'audio/x-wav'
+  | 'audio/flac'
+  | 'audio/mpeg'
+  | 'audio/mp4'
+  | 'audio/aac'
+  | 'audio/ogg';
+
+function inferAudioContentType(file: File | null): SupportedAudioMime {
+  if (!file) return 'audio/wav';
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  if (ext === 'mp3') return 'audio/mpeg';
+  if (ext === 'flac') return 'audio/flac';
+  if (ext === 'm4a' || ext === 'mp4') return 'audio/mp4';
+  if (ext === 'aac') return 'audio/aac';
+  if (ext === 'ogg') return 'audio/ogg';
+  if (ext === 'wav') return 'audio/wav';
+
+  const t = file.type.toLowerCase();
+  if (t === 'audio/mp3' || t === 'audio/mpeg') return 'audio/mpeg';
+  if (t === 'audio/x-m4a' || t === 'audio/mp4') return 'audio/mp4';
+  if (t === 'audio/flac') return 'audio/flac';
+  if (t === 'audio/aac') return 'audio/aac';
+  if (t === 'audio/ogg') return 'audio/ogg';
+  if (t === 'audio/x-wav') return 'audio/x-wav';
+  return 'audio/wav';
+}
+
+function cleanTitleFromFilename(name: string): string {
+  return name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
 }
 
 interface SplitRow {
@@ -82,19 +124,19 @@ export function ComposerPortalClient() {
   const [artistDisplay, setArtistDisplay] = useState('João da Viola');
   const [composerHandle, setComposerHandle] = useState('@joaodaviola');
   const [genre, setGenre] = useState('Sertanejo / Modão');
-  const [musicalKey, setMusicalKey] = useState('Sol Maior (G)');
-  const [defaultPitchSemitones, setDefaultPitchSemitones] = useState(0);
   const [rawLyricsText, setRawLyricsText] = useState('');
   const [hasSeparateInstrumental, setHasSeparateInstrumental] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [instrumentalFile, setInstrumentalFile] = useState<File | null>(null);
+  const [localAudioUrl, setLocalAudioUrl] = useState<string | null>(null);
+  const [localAudioDurationMs, setLocalAudioDurationMs] = useState<number | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [processingTrackId, setProcessingTrackId] = useState<string | null>(null);
 
-  // Estado da revisão rápida de letra e afinação
+  // Estado do Estúdio de Sincronização
   const [draftLyrics, setDraftLyrics] = useState<LyricsDocument | null>(null);
-  const [draftMusicalKey, setDraftMusicalKey] = useState('Original (0 st)');
-  const [draftPitchSemitones, setDraftPitchSemitones] = useState(0);
-  const [previewTimeMs, setPreviewTimeMs] = useState(0);
-  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [savingLyrics, setSavingLyrics] = useState(false);
 
   // Estado de splits & contrato digital
   const [splits, setSplits] = useState<SplitRow[]>([
@@ -128,28 +170,77 @@ export function ComposerPortalClient() {
   useEffect(() => {
     if (selectedTrack) {
       setDraftLyrics(selectedTrack.lyrics);
-      setDraftMusicalKey(selectedTrack.musicalKey ?? 'Original (0 st)');
-      setDraftPitchSemitones(selectedTrack.defaultPitchSemitones ?? 0);
-      setPreviewTimeMs(0);
-      setPreviewPlaying(false);
     }
   }, [selectedTrack]);
 
-  // Cursor de prévia da letra sincronizada
+  // Gerencia URL temporária para pré-escuta local na tela de Upload
   useEffect(() => {
-    if (!previewPlaying || !draftLyrics) return;
-    const timer = setInterval(() => {
-      setPreviewTimeMs((prev) => {
-        const next = prev + 80;
-        if (next >= draftLyrics.durationMs) {
-          setPreviewPlaying(false);
-          return 0;
+    if (!selectedFile) {
+      setLocalAudioUrl(null);
+      setLocalAudioDurationMs(null);
+      return;
+    }
+    const url = URL.createObjectURL(selectedFile);
+    setLocalAudioUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [selectedFile]);
+
+  // Polling ao vivo quando a GTX 1050 Ti está processando uma faixa enviada
+  useEffect(() => {
+    if (!processingTrackId) return;
+    let active = true;
+
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/v1/tracks/${processingTrackId}`, { cache: 'no-store' });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as { track?: ComposerTrackView };
+        const updated = data.track;
+        if (!updated || !active) return;
+
+        setTracks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+
+        if (updated.status === 'ready_for_review') {
+          setProcessingTrackId(null);
+          await loadTracks();
+          setSelectedId(updated.id);
+          setDraftLyrics(updated.lyrics);
+          setActiveTab('review');
+          setFeedback({
+            type: 'ok',
+            text: `Separação concluída na GTX 1050 Ti! Tom detectado: ${
+              updated.detectedMusicalKey ?? 'Original'
+            } · ${updated.detectedBpm ?? '--'} BPM.`,
+          });
+        } else if (updated.status === 'draft' && updated.processingProgress?.stage === 'failed') {
+          setProcessingTrackId(null);
+          setFeedback({
+            type: 'err',
+            text: updated.processingProgress.message || 'Erro ao separar áudio na GPU.',
+          });
         }
-        return next;
-      });
-    }, 80);
-    return () => clearInterval(timer);
-  }, [previewPlaying, draftLyrics]);
+      } catch {
+        // Continua polling no próximo ciclo
+      }
+    };
+
+    const timer = setInterval(() => {
+      void poll();
+    }, 1200);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [processingTrackId, loadTracks]);
+
+  const handleSelectAudioFile = (file: File | null) => {
+    setSelectedFile(file);
+    if (file && !title.trim()) {
+      setTitle(cleanTitleFromFilename(file.name));
+    }
+  };
 
   const handleUploadAndProcess = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -158,11 +249,11 @@ export function ComposerPortalClient() {
 
     try {
       const filename = selectedFile?.name || 'guia-demo.wav';
-      const contentType =
-        selectedFile?.type && selectedFile.type.startsWith('audio/')
-          ? selectedFile.type
-          : 'audio/wav';
+      const contentType = inferAudioContentType(selectedFile);
       const sizeBytes = selectedFile?.size || 4_200_000;
+      const instContentType = instrumentalFile
+        ? inferAudioContentType(instrumentalFile)
+        : undefined;
 
       const createRes = await fetch('/api/v1/tracks', {
         method: 'POST',
@@ -173,19 +264,22 @@ export function ComposerPortalClient() {
           composerHandle,
           genre,
           isOriginal: true,
-          defaultPitchSemitones,
-          musicalKey,
           rawLyricsText,
           uploadFilename: filename,
           uploadContentType: contentType,
           uploadSizeBytes: sizeBytes,
           hasSeparateInstrumental,
+          providedInstrumentalFilename:
+            hasSeparateInstrumental && instrumentalFile ? instrumentalFile.name : undefined,
+          providedInstrumentalContentType:
+            hasSeparateInstrumental && instrumentalFile ? instContentType : undefined,
         }),
       });
 
       const created = (await createRes.json()) as {
         track?: ComposerTrackView;
         upload?: { uploadUrl: string };
+        instrumentalUpload?: { uploadUrl: string } | null;
         error?: { message?: string };
       };
 
@@ -197,7 +291,7 @@ export function ComposerPortalClient() {
         return;
       }
 
-      // Envia arquivo para Presigned URL (R2 em produção ou endpoint local em dev)
+      // Envia arquivo principal para disco/R2
       const filePayload = selectedFile ?? new Blob(['RIFF-demo'], { type: contentType });
       await fetch(created.upload.uploadUrl, {
         method: 'PUT',
@@ -205,7 +299,15 @@ export function ComposerPortalClient() {
         body: filePayload,
       });
 
-      // Dispara pipeline de IA (fingerprinting, stems, -14 LUFS, alinhamento PT-BR)
+      if (hasSeparateInstrumental && instrumentalFile && created.instrumentalUpload) {
+        await fetch(created.instrumentalUpload.uploadUrl, {
+          method: 'PUT',
+          headers: { 'Content-Type': instContentType ?? 'audio/wav' },
+          body: instrumentalFile,
+        });
+      }
+
+      // Dispara pipeline real na GTX 1050 Ti (ou simulador caso não haja arquivo/GPU)
       const procRes = await fetch(`/api/v1/tracks/${created.track.id}/process`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -214,6 +316,7 @@ export function ComposerPortalClient() {
 
       const procData = (await procRes.json()) as {
         track?: ComposerTrackView;
+        target?: string;
         error?: { message?: string };
       };
 
@@ -227,14 +330,24 @@ export function ComposerPortalClient() {
 
       await loadTracks();
       setSelectedId(procData.track.id);
-      setActiveTab('review');
       setTitle('');
       setRawLyricsText('');
       setSelectedFile(null);
-      setFeedback({
-        type: 'ok',
-        text: `Música "${procData.track.title}" processada (-14 LUFS) e pronta para revisão rápida!`,
-      });
+      setInstrumentalFile(null);
+
+      if (procData.track.status === 'processing') {
+        setProcessingTrackId(procData.track.id);
+        setFeedback({
+          type: 'ok',
+          text: `Música "${procData.track.title}" enviada! Separando voz e instrumental na GTX 1050 Ti...`,
+        });
+      } else {
+        setActiveTab('review');
+        setFeedback({
+          type: 'ok',
+          text: `Música "${procData.track.title}" pronta para sincronizar!`,
+        });
+      }
     } catch {
       setFeedback({ type: 'err', text: 'Falha de comunicação ao enviar música.' });
     } finally {
@@ -242,53 +355,26 @@ export function ComposerPortalClient() {
     }
   };
 
-  const shiftLineTiming = (lineIndex: number, deltaMs: number) => {
-    if (!draftLyrics) return;
-    const cloned = structuredClone(draftLyrics);
-    const line = cloned.lines[lineIndex];
-    if (!line) return;
-
-    const minAllowed = lineIndex > 0 ? (cloned.lines[lineIndex - 1]?.endMs ?? 0) : 0;
-    const maxAllowed =
-      lineIndex + 1 < cloned.lines.length
-        ? (cloned.lines[lineIndex + 1]?.startMs ?? cloned.durationMs)
-        : cloned.durationMs;
-
-    const nextStart = Math.max(minAllowed, line.startMs + deltaMs);
-    const span = line.endMs - line.startMs;
-    const nextEnd = Math.min(maxAllowed, nextStart + span);
-    if (nextEnd <= nextStart) return;
-
-    const actualDelta = nextStart - line.startMs;
-    line.startMs = nextStart;
-    line.endMs = nextEnd;
-    line.words = line.words.map((w) => ({
-      ...w,
-      t0: Math.max(nextStart, Math.min(nextEnd, w.t0 + actualDelta)),
-      t1: Math.max(nextStart, Math.min(nextEnd, w.t1 + actualDelta)),
-    }));
-    setDraftLyrics(cloned);
-  };
-
   const handleSaveLyrics = async () => {
     if (!selectedTrack || !draftLyrics) return;
     setFeedback(null);
-    const res = await fetch(`/api/v1/tracks/${selectedTrack.id}/lyrics`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        lyrics: draftLyrics,
-        defaultPitchSemitones: draftPitchSemitones,
-        musicalKey: draftMusicalKey,
-      }),
-    });
-    const data = (await res.json()) as { error?: { message?: string } };
-    if (!res.ok) {
-      setFeedback({ type: 'err', text: data.error?.message ?? 'Erro ao salvar timestamps.' });
-      return;
+    setSavingLyrics(true);
+    try {
+      const res = await fetch(`/api/v1/tracks/${selectedTrack.id}/lyrics`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lyrics: draftLyrics }),
+      });
+      const data = (await res.json()) as { error?: { message?: string } };
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error?.message ?? 'Erro ao salvar timestamps.' });
+        return;
+      }
+      await loadTracks();
+      setFeedback({ type: 'ok', text: 'Sincronização da letra salva com sucesso!' });
+    } finally {
+      setSavingLyrics(false);
     }
-    await loadTracks();
-    setFeedback({ type: 'ok', text: 'Sincronização da letra salva com sucesso!' });
   };
 
   const totalPercentage = splits.reduce((acc, s) => acc + (Number(s.percentage) || 0), 0);
@@ -464,11 +550,26 @@ export function ComposerPortalClient() {
                   </div>
                   <p className="mt-1 text-xs text-zinc-400">
                     {track.artistDisplay} · {track.genre}
-                    {track.musicalKey ? ` · Tom: ${track.musicalKey}` : ''}
+                    {track.detectedMusicalKey ? ` · ${track.detectedMusicalKey}` : ''}
+                    {track.detectedBpm ? ` · ${track.detectedBpm} BPM` : ''}
                   </p>
+                  {track.status === 'processing' && track.processingProgress && (
+                    <div className="mt-2 space-y-1">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                        <div
+                          className="h-full bg-sky-400 transition-all duration-500"
+                          style={{ width: `${track.processingProgress.percent}%` }}
+                        />
+                      </div>
+                      <p className="text-[10px] text-sky-300">
+                        {track.processingProgress.percent}% — {track.processingProgress.message}
+                      </p>
+                    </div>
+                  )}
                   {track.lufsIntegrated !== null && (
                     <p className="mt-1 text-[11px] text-zinc-500">
-                      Normalizada: {track.lufsIntegrated} LUFS / {track.truePeakDbtp} dBTP
+                      {track.hasRealAudio ? 'Áudio Real GPU · ' : ''}
+                      {track.lufsIntegrated} LUFS / {track.truePeakDbtp} dBTP
                     </p>
                   )}
                 </button>
@@ -496,7 +597,7 @@ export function ComposerPortalClient() {
                 activeTab === 'review' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
               }`}
             >
-              2. Revisão da Letra (2 min)
+              2. Estúdio de Sincronização
             </button>
             <button
               type="button"
@@ -510,255 +611,223 @@ export function ComposerPortalClient() {
           </div>
 
           {activeTab === 'upload' && (
-            <form onSubmit={(e) => void handleUploadAndProcess(e)} className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <input
-                  type="text"
-                  required
-                  placeholder="Título da música *"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="Nome artístico *"
-                  value={artistDisplay}
-                  onChange={(e) => setArtistDisplay(e.target.value)}
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  placeholder="@Instagram"
-                  value={composerHandle}
-                  onChange={(e) => setComposerHandle(e.target.value)}
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="Gênero musical *"
-                  value={genre}
-                  onChange={(e) => setGenre(e.target.value)}
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  placeholder="Tom da música (ex.: Sol Maior (G))"
-                  value={musicalKey}
-                  onChange={(e) => setMusicalKey(e.target.value)}
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                />
-                <div className="flex items-center justify-between rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-300">
-                  <span>Ajuste padrão do playback:</span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={defaultPitchSemitones <= PITCH_MIN_SEMITONES}
-                      onClick={() =>
-                        setDefaultPitchSemitones((p) => Math.max(PITCH_MIN_SEMITONES, p - 1))
-                      }
-                      className="cursor-pointer rounded border border-zinc-700 px-2 py-0.5 font-bold text-white disabled:opacity-40"
-                    >
-                      -1
-                    </button>
-                    <span className="w-12 text-center font-bold text-amber-400">
-                      {defaultPitchSemitones > 0
-                        ? `+${defaultPitchSemitones}`
-                        : defaultPitchSemitones}{' '}
-                      st
+            <div className="space-y-4">
+              {/* Painel ao vivo quando a GTX 1050 Ti estiver processando */}
+              {processingTrackId &&
+                (() => {
+                  const procTrack = tracks.find((t) => t.id === processingTrackId);
+                  const prog = procTrack?.processingProgress;
+                  if (!procTrack || procTrack.status !== 'processing') return null;
+                  return (
+                    <div className="space-y-2 rounded-2xl border border-sky-500/40 bg-sky-500/10 p-4">
+                      <div className="flex items-center justify-between text-xs font-bold text-sky-200">
+                        <span>Processando &ldquo;{procTrack.title}&rdquo; na GTX 1050 Ti</span>
+                        <span>{prog?.percent ?? 5}%</span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-900">
+                        <div
+                          className="h-full bg-sky-400 transition-all duration-500"
+                          style={{ width: `${prog?.percent ?? 5}%` }}
+                        />
+                      </div>
+                      <p className="text-xs text-sky-300">
+                        {prog?.message ?? 'Preparando separação de voz e instrumental...'}
+                      </p>
+                    </div>
+                  );
+                })()}
+
+              <form onSubmit={(e) => void handleUploadAndProcess(e)} className="space-y-4">
+                {/* Dropzone de arquivo */}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingFile(true);
+                  }}
+                  onDragLeave={() => setIsDraggingFile(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDraggingFile(false);
+                    const file = e.dataTransfer.files?.[0] ?? null;
+                    if (file) handleSelectAudioFile(file);
+                  }}
+                  className={`rounded-2xl border-2 border-dashed p-5 text-center transition ${
+                    isDraggingFile
+                      ? 'border-sky-400 bg-sky-500/15'
+                      : 'border-zinc-700 bg-zinc-950/70'
+                  }`}
+                >
+                  <label className="block cursor-pointer space-y-2">
+                    <span className="inline-block rounded-full bg-sky-500/20 px-3 py-1 text-[11px] font-bold text-sky-300">
+                      MP3, WAV, FLAC, M4A ou OGG (até 150 MB)
                     </span>
-                    <button
-                      type="button"
-                      disabled={defaultPitchSemitones >= PITCH_MAX_SEMITONES}
-                      onClick={() =>
-                        setDefaultPitchSemitones((p) => Math.min(PITCH_MAX_SEMITONES, p + 1))
-                      }
-                      className="cursor-pointer rounded border border-zinc-700 px-2 py-0.5 font-bold text-white disabled:opacity-40"
-                    >
-                      +1
-                    </button>
-                  </div>
+                    <p className="text-sm font-bold text-white">
+                      {selectedFile
+                        ? selectedFile.name
+                        : 'Arraste a música aqui ou clique para escolher'}
+                    </p>
+                    {selectedFile && (
+                      <p className="text-xs text-zinc-400">
+                        {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB
+                        {localAudioDurationMs
+                          ? ` · Duração real: ${formatTimecode(localAudioDurationMs)}`
+                          : ''}
+                      </p>
+                    )}
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      onChange={(e) => handleSelectAudioFile(e.target.files?.[0] ?? null)}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {localAudioUrl && (
+                    <div className="mt-3">
+                      <audio
+                        controls
+                        src={localAudioUrl}
+                        onLoadedMetadata={(e) => {
+                          const sec = e.currentTarget.duration;
+                          if (Number.isFinite(sec) && sec > 0) {
+                            setLocalAudioDurationMs(Math.round(sec * 1000));
+                          }
+                        }}
+                        className="mx-auto h-9 w-full max-w-md"
+                      />
+                    </div>
+                  )}
                 </div>
-              </div>
 
-              <label className="flex items-center gap-2 text-xs text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={hasSeparateInstrumental}
-                  onChange={(e) => setHasSeparateInstrumental(e.target.checked)}
-                />
-                Já possuo o playback instrumental separado (pular separação por IA)
-              </label>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Título da música *"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  />
+                  <input
+                    type="text"
+                    required
+                    placeholder="Nome artístico *"
+                    value={artistDisplay}
+                    onChange={(e) => setArtistDisplay(e.target.value)}
+                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  />
+                  <input
+                    type="text"
+                    placeholder="@Instagram"
+                    value={composerHandle}
+                    onChange={(e) => setComposerHandle(e.target.value)}
+                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  />
+                  <input
+                    type="text"
+                    required
+                    placeholder="Gênero musical *"
+                    value={genre}
+                    onChange={(e) => setGenre(e.target.value)}
+                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-bold text-zinc-400">
-                  Arquivo de áudio (WAV, FLAC ou MP3 — até 150 MB)
+                <p className="text-[11px] text-zinc-400">
+                  Tom e BPM serão identificados automaticamente a partir do áudio real após o envio.
+                </p>
+
+                <label className="flex items-center gap-2 text-xs text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={hasSeparateInstrumental}
+                    onChange={(e) => setHasSeparateInstrumental(e.target.checked)}
+                  />
+                  Já possuo o playback instrumental separado (pular separação na GPU)
                 </label>
-                <input
-                  type="file"
-                  accept="audio/*"
-                  onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-300"
-                />
-              </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-bold text-zinc-400">
-                  Letra completa (uma frase por linha para alinhamento forçado PT-BR) *
-                </label>
-                <textarea
-                  required
-                  rows={6}
-                  placeholder={'Hoje a mesa do bar vai ouvir minha voz\nRefrão: Canta comigo até o sol nascer'}
-                  value={rawLyricsText}
-                  onChange={(e) => setRawLyricsText(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 p-3 text-sm text-white"
-                />
-              </div>
+                {hasSeparateInstrumental && (
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-zinc-400">
+                      Arquivo do playback instrumental pronto *
+                    </label>
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      required
+                      onChange={(e) => setInstrumentalFile(e.target.files?.[0] ?? null)}
+                      className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-300"
+                    />
+                  </div>
+                )}
 
-              <button
-                type="submit"
-                disabled={uploading}
-                className="w-full cursor-pointer rounded-xl bg-sky-500 py-3 text-sm font-extrabold text-zinc-950 transition hover:bg-sky-400 disabled:opacity-50"
-              >
-                {uploading
-                  ? 'Enviando e processando (-14 LUFS + Fingerprint)...'
-                  : 'Enviar Música e Processar com IA'}
-              </button>
-            </form>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-zinc-400">
+                    Letra completa (um verso por linha; linhas vazias separam blocos) *
+                  </label>
+                  <textarea
+                    required
+                    rows={7}
+                    placeholder={
+                      'Hoje a mesa do bar vai ouvir minha voz\nRefrão: Canta comigo até o sol nascer'
+                    }
+                    value={rawLyricsText}
+                    onChange={(e) => setRawLyricsText(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 p-3 text-sm text-white"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={uploading}
+                  className="w-full cursor-pointer rounded-xl bg-sky-500 py-3 text-sm font-extrabold text-zinc-950 transition hover:bg-sky-400 disabled:opacity-50"
+                >
+                  {uploading
+                    ? 'Enviando arquivo e iniciando GTX 1050 Ti...'
+                    : 'Enviar Música e Separar Voz x Instrumental'}
+                </button>
+              </form>
+            </div>
           )}
 
           {activeTab === 'review' && (
             <div className="space-y-4">
-              {!selectedTrack || !draftLyrics ? (
+              {selectedTrack?.status === 'processing' ? (
+                <div className="space-y-3 rounded-2xl border border-sky-500/40 bg-sky-500/10 p-6 text-center">
+                  <p className="text-sm font-extrabold text-sky-200">
+                    Separando voz e instrumental na GTX 1050 Ti...
+                  </p>
+                  <div className="mx-auto h-2 w-full max-w-md overflow-hidden rounded-full bg-zinc-900">
+                    <div
+                      className="h-full bg-sky-400 transition-all duration-500"
+                      style={{ width: `${selectedTrack.processingProgress?.percent ?? 10}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-sky-300">
+                    {selectedTrack.processingProgress?.message ??
+                      'Aguarde — o Estúdio abrirá automaticamente quando concluir.'}
+                  </p>
+                </div>
+              ) : !selectedTrack || !draftLyrics ? (
                 <p className="text-sm text-zinc-400">
                   Selecione uma música já processada ao lado ou envie uma nova faixa.
                 </p>
               ) : (
-                <>
-                  <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-4">
-                    <KaraokeLyricsView lyrics={draftLyrics} currentTimeMs={previewTimeMs} />
-                    <div className="mt-4 flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewPlaying((p) => !p)}
-                        className="cursor-pointer rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950"
-                      >
-                        {previewPlaying ? 'Pausar Prévia' : 'Testar Letra na TV'}
-                      </button>
-                      <input
-                        type="range"
-                        min={0}
-                        max={draftLyrics.durationMs}
-                        value={previewTimeMs}
-                        onChange={(e) => setPreviewTimeMs(Number(e.target.value))}
-                        className="flex-1 accent-amber-500"
-                      />
-                      <span className="text-xs text-zinc-400">
-                        {Math.round(previewTimeMs / 1000)}s / {Math.round(draftLyrics.durationMs / 1000)}s
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="grid gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-[11px] font-bold text-zinc-400 uppercase">
-                        Tom oficial definido pelo artista
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Ex.: Dó Maior (C), Lá Menor (Am)"
-                        value={draftMusicalKey}
-                        onChange={(e) => setDraftMusicalKey(e.target.value)}
-                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-bold text-zinc-400 uppercase">
-                        Afinação padrão do playback no bar
-                      </label>
-                      <div className="flex items-center justify-between rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs">
-                        <button
-                          type="button"
-                          disabled={draftPitchSemitones <= PITCH_MIN_SEMITONES}
-                          onClick={() =>
-                            setDraftPitchSemitones((p) => Math.max(PITCH_MIN_SEMITONES, p - 1))
-                          }
-                          className="cursor-pointer rounded border border-zinc-700 px-2.5 py-0.5 font-bold text-white disabled:opacity-40"
-                        >
-                          -1 st
-                        </button>
-                        <span className="font-bold text-amber-400">
-                          {draftPitchSemitones > 0
-                            ? `+${draftPitchSemitones}`
-                            : draftPitchSemitones}{' '}
-                          st
-                        </span>
-                        <button
-                          type="button"
-                          disabled={draftPitchSemitones >= PITCH_MAX_SEMITONES}
-                          onClick={() =>
-                            setDraftPitchSemitones((p) => Math.min(PITCH_MAX_SEMITONES, p + 1))
-                          }
-                          className="cursor-pointer rounded border border-zinc-700 px-2.5 py-0.5 font-bold text-white disabled:opacity-40"
-                        >
-                          +1 st
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
-                    {draftLyrics.lines.map((line) => (
-                      <div
-                        key={line.index}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate font-bold text-white">{line.text}</p>
-                          <p className="text-zinc-500">
-                            {(line.startMs / 1000).toFixed(2)}s → {(line.endMs / 1000).toFixed(2)}s
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 gap-1">
-                          <button
-                            type="button"
-                            onClick={() => shiftLineTiming(line.index, -100)}
-                            className="cursor-pointer rounded border border-zinc-700 px-2 py-1 hover:bg-zinc-800"
-                          >
-                            -100ms
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => shiftLineTiming(line.index, 100)}
-                            className="cursor-pointer rounded border border-zinc-700 px-2 py-1 hover:bg-zinc-800"
-                          >
-                            +100ms
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveLyrics()}
-                      className="cursor-pointer rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400"
-                    >
-                      Salvar Sincronização
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('publish')}
-                      className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-2.5 text-xs font-bold text-white"
-                    >
-                      Avançar para Contrato →
-                    </button>
-                  </div>
-                </>
+                <LyricsSyncStudio
+                  trackId={selectedTrack.id}
+                  hasRealAudio={Boolean(selectedTrack.hasRealAudio)}
+                  detectedMusicalKey={
+                    selectedTrack.detectedMusicalKey ?? selectedTrack.musicalKey
+                  }
+                  detectedBpm={selectedTrack.detectedBpm}
+                  lufsIntegrated={selectedTrack.lufsIntegrated}
+                  waveformPeaks={selectedTrack.waveformPeaks}
+                  lyrics={draftLyrics}
+                  onChange={setDraftLyrics}
+                  onSave={handleSaveLyrics}
+                  onNextStep={() => setActiveTab('publish')}
+                  saving={savingLyrics}
+                />
               )}
             </div>
           )}

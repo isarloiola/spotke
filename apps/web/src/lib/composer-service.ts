@@ -18,6 +18,12 @@ import {
   buildSimulatedLyricsDocument,
   dispatchAudioPipelineJob,
 } from './job-queue';
+import {
+  enqueueLocalGpuTrackJob,
+  type LocalGpuAnalysisResult,
+  type LocalGpuProcessingProgress,
+} from './local-gpu-runner';
+import { findLocalGpuWorkerPaths, getLocalMediaSize } from './local-media-storage';
 import { createR2PresignedPutUrl } from './r2-storage';
 
 export interface ComposerAudioJobRecord {
@@ -54,8 +60,14 @@ export interface ComposerTrackRecord {
   isOriginal: boolean;
   defaultPitchSemitones: number;
   musicalKey: string;
+  detectedMusicalKey: string | null;
+  detectedBpm: number | null;
+  waveformPeaks: number[] | null;
+  hasRealAudio: boolean;
   rawLyricsText: string;
   hasSeparateInstrumental: boolean;
+  providedInstrumentalKey: string | null;
+  processingProgress: LocalGpuProcessingProgress | null;
   status: TrackStatus;
   durationMs: number | null;
   lufsIntegrated: number | null;
@@ -127,8 +139,14 @@ export class ComposerPortalService {
       isOriginal: true,
       defaultPitchSemitones: 0,
       musicalKey: 'Sol Maior (G)',
+      detectedMusicalKey: 'Sol Maior (G)',
+      detectedBpm: 92,
+      waveformPeaks: null,
+      hasRealAudio: false,
       rawLyricsText: rawLyrics,
       hasSeparateInstrumental: false,
+      providedInstrumentalKey: null,
+      processingProgress: null,
       status: 'ready_for_review',
       durationMs: 180_000,
       lufsIntegrated: TARGET_LOUDNESS_LUFS,
@@ -191,6 +209,17 @@ export class ComposerPortalService {
       contentType: input.uploadContentType,
     });
 
+    let providedInstrumentalKey: string | null = null;
+    let instrumentalUpload: ReturnType<typeof createR2PresignedPutUrl> | null = null;
+    if (input.hasSeparateInstrumental && input.providedInstrumentalFilename) {
+      const safeInstName = input.providedInstrumentalFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
+      providedInstrumentalKey = `raw/${ownerId}/${trackId}/inst_${safeInstName}`;
+      instrumentalUpload = createR2PresignedPutUrl({
+        objectKey: providedInstrumentalKey,
+        contentType: input.providedInstrumentalContentType ?? input.uploadContentType,
+      });
+    }
+
     const nowIso = new Date().toISOString();
     const record: ComposerTrackRecord = {
       id: trackId,
@@ -200,10 +229,16 @@ export class ComposerPortalService {
       composerHandle,
       genre: input.genre,
       isOriginal: input.isOriginal ?? true,
-      defaultPitchSemitones: input.defaultPitchSemitones ?? 0,
-      musicalKey: input.musicalKey?.trim() || 'Original (0 st)',
+      defaultPitchSemitones: 0,
+      musicalKey: input.musicalKey?.trim() || 'Original',
+      detectedMusicalKey: null,
+      detectedBpm: null,
+      waveformPeaks: null,
+      hasRealAudio: false,
       rawLyricsText: input.rawLyricsText,
       hasSeparateInstrumental: input.hasSeparateInstrumental ?? false,
+      providedInstrumentalKey,
+      processingProgress: null,
       status: 'draft',
       durationMs: null,
       lufsIntegrated: null,
@@ -228,7 +263,67 @@ export class ComposerPortalService {
     return {
       track: record,
       upload: presigned,
+      instrumentalUpload,
     };
+  }
+
+  private applyLocalGpuSuccess(
+    trackId: string,
+    jobId: string,
+    analysis: LocalGpuAnalysisResult,
+  ): void {
+    const track = this.tracks.get(trackId);
+    if (!track) return;
+    const nowIso = new Date().toISOString();
+    const job = track.jobs.find((j) => j.id === jobId);
+    if (job) {
+      job.status = 'succeeded';
+      job.finishedAt = nowIso;
+    }
+
+    track.durationMs = analysis.durationMs;
+    track.lufsIntegrated = analysis.lufsIntegrated;
+    track.truePeakDbtp = analysis.truePeakDbtp;
+    track.detectedMusicalKey = analysis.detectedMusicalKey;
+    track.detectedBpm = analysis.detectedBpm;
+    track.musicalKey = analysis.detectedMusicalKey;
+    track.defaultPitchSemitones = 0;
+    track.waveformPeaks = analysis.waveformPeaks;
+    track.hasRealAudio = true;
+    track.instrumentalKey = `tracks/${track.id}/instrumental.m4a`;
+    track.vocalsKey = `tracks/${track.id}/vocals.m4a`;
+    track.lyricsKey = `tracks/${track.id}/lyrics.json`;
+    track.lyrics = lyricsDocumentSchema.parse(analysis.lyrics);
+    track.status = 'ready_for_review';
+    track.processingProgress = {
+      stage: 'completed',
+      percent: 100,
+      message: analysis.usedGpu
+        ? 'Separação concluída na GTX 1050 Ti!'
+        : 'Separação e análise concluídas!',
+      usedGpu: analysis.usedGpu,
+    };
+    track.updatedAt = nowIso;
+  }
+
+  private applyLocalGpuFailure(trackId: string, jobId: string, errorMessage: string): void {
+    const track = this.tracks.get(trackId);
+    if (!track) return;
+    const nowIso = new Date().toISOString();
+    const job = track.jobs.find((j) => j.id === jobId);
+    if (job) {
+      job.status = 'failed';
+      job.errorMessage = errorMessage;
+      job.finishedAt = nowIso;
+    }
+    track.status = 'draft';
+    track.processingProgress = {
+      stage: 'failed',
+      percent: 0,
+      message: errorMessage,
+      error: errorMessage,
+    };
+    track.updatedAt = nowIso;
   }
 
   async startTrackProcessing(
@@ -252,6 +347,46 @@ export class ComposerPortalService {
     track.status = 'processing';
     track.jobs.unshift(job);
     track.updatedAt = nowIso;
+
+    // Se há arquivo real salvo em disco + venv local GPU (fora do runner de testes), processa na GTX 1050 Ti!
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    if (!isTestEnv && !options?.simulateCommercialBlock && !process.env.AUDIO_PIPELINE_URL) {
+      const uploadedSize = await getLocalMediaSize(track.rawAudioKey);
+      const worker = findLocalGpuWorkerPaths();
+      if (uploadedSize !== null && uploadedSize >= 1024 && worker) {
+        const queued = enqueueLocalGpuTrackJob(
+          {
+            jobId: job.id,
+            trackId: track.id,
+            rawAudioKey: track.rawAudioKey,
+            rawLyricsText: track.rawLyricsText,
+            providedInstrumentalKey: track.providedInstrumentalKey,
+          },
+          {
+            onProgress: (progress) => {
+              const targetTrack = this.tracks.get(track.id);
+              if (targetTrack) {
+                targetTrack.processingProgress = progress;
+                targetTrack.updatedAt = new Date().toISOString();
+              }
+            },
+            onComplete: (analysis) => {
+              this.applyLocalGpuSuccess(track.id, job.id, analysis);
+            },
+            onError: (message) => {
+              this.applyLocalGpuFailure(track.id, job.id, message);
+            },
+          },
+        );
+        if (queued) {
+          return {
+            track: this.getTrackById(track.id),
+            job,
+            target: 'local-gpu-1050ti',
+          };
+        }
+      }
+    }
 
     const dispatch = await dispatchAudioPipelineJob({
       jobId: job.id,
@@ -390,6 +525,35 @@ export class ComposerPortalService {
       track.musicalKey = tuning.musicalKey.trim();
     }
     track.updatedAt = new Date().toISOString();
+    if (track.status === 'published') {
+      track.catalogVersion += 1;
+      getBarOperationsService().upsertPublishedTrack({
+        trackId: track.id,
+        title: track.title,
+        artistDisplay: track.artistDisplay,
+        composerHandle: track.composerHandle,
+        genre: track.genre,
+        isOriginal: track.isOriginal,
+        durationMs: track.durationMs ?? validated.durationMs,
+        catalogVersion: track.catalogVersion,
+        defaultPitchSemitones: 0,
+        musicalKey: track.detectedMusicalKey ?? track.musicalKey,
+        detectedMusicalKey: track.detectedMusicalKey ?? undefined,
+        detectedBpm: track.detectedBpm ?? undefined,
+        hasRealAudio: track.hasRealAudio,
+        instrumentalUrl: track.hasRealAudio
+          ? `/api/v1/tracks/${track.id}/media?stem=instrumental`
+          : undefined,
+        vocalsUrl: track.hasRealAudio
+          ? `/api/v1/tracks/${track.id}/media?stem=vocals`
+          : undefined,
+        lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
+        lyrics: track.lyrics,
+        socialLinks: {
+          instagram: `https://instagram.com/${track.composerHandle.replace(/^@/, '')}`,
+        },
+      });
+    }
     return track;
   }
 
@@ -447,8 +611,17 @@ export class ComposerPortalService {
       isOriginal: track.isOriginal,
       durationMs: track.durationMs,
       catalogVersion: track.catalogVersion,
-      defaultPitchSemitones: track.defaultPitchSemitones,
-      musicalKey: track.musicalKey,
+      defaultPitchSemitones: 0,
+      musicalKey: track.detectedMusicalKey ?? track.musicalKey,
+      detectedMusicalKey: track.detectedMusicalKey ?? undefined,
+      detectedBpm: track.detectedBpm ?? undefined,
+      hasRealAudio: track.hasRealAudio,
+      instrumentalUrl: track.hasRealAudio
+        ? `/api/v1/tracks/${track.id}/media?stem=instrumental`
+        : undefined,
+      vocalsUrl: track.hasRealAudio
+        ? `/api/v1/tracks/${track.id}/media?stem=vocals`
+        : undefined,
       lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
       lyrics: track.lyrics,
       socialLinks: {

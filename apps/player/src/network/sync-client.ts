@@ -55,6 +55,9 @@ export interface RemoteCatalogManifest {
     catalogVersion: number;
     defaultPitchSemitones?: number;
     musicalKey?: string;
+    hasRealAudio?: boolean;
+    instrumentalUrl?: string;
+    vocalsUrl?: string;
     lyrics?: LyricsDocument;
   }>;
 }

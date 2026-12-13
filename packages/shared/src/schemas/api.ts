@@ -32,6 +32,18 @@ export const createTrackInputSchema = z.object({
     .positive()
     .max(150 * 1024 * 1024, 'Arquivo excede o limite de 150 MB'),
   hasSeparateInstrumental: z.boolean().default(false),
+  providedInstrumentalFilename: z.string().trim().min(1).max(255).optional(),
+  providedInstrumentalContentType: z
+    .enum([
+      'audio/wav',
+      'audio/x-wav',
+      'audio/flac',
+      'audio/mpeg',
+      'audio/mp4',
+      'audio/aac',
+      'audio/ogg',
+    ])
+    .optional(),
   defaultPitchSemitones: z
     .number()
     .int()
@@ -200,6 +212,10 @@ export const audioPipelineWebhookSchema = z.object({
   vocalsKey: z.string().min(1).optional(),
   lyricsKey: z.string().min(1).optional(),
   verticalVideoKey: z.string().min(1).optional(),
+  detectedMusicalKey: z.string().max(40).optional(),
+  detectedBpm: z.number().int().positive().optional(),
+  waveformPeaks: z.array(z.number()).optional(),
+  hasRealAudio: z.boolean().optional(),
   errorMessage: z.string().max(2000).optional(),
 });
 

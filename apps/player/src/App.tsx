@@ -175,11 +175,11 @@ export function App() {
 
       for (const remoteTrack of manifest.tracks) {
         const local = existing.get(remoteTrack.trackId);
-        if (
-          !local ||
-          (remoteTrack.lyrics && remoteTrack.catalogVersion > 1) ||
-          local.defaultPitchSemitones !== (remoteTrack.defaultPitchSemitones ?? 0)
-        ) {
+        const becameRealAudio = Boolean(remoteTrack.hasRealAudio) && !local?.hasRealAudio;
+        const versionChanged =
+          remoteTrack.catalogVersion > (local?.catalogVersion ?? (local ? 1 : 0));
+
+        if (!local || versionChanged || becameRealAudio) {
           const lyrics = remoteTrack.lyrics ?? local?.lyrics;
           if (!lyrics) continue;
 
@@ -192,13 +192,43 @@ export function App() {
             isOriginal: remoteTrack.isOriginal,
             durationMs: remoteTrack.durationMs,
             lufsIntegrated: local?.lufsIntegrated ?? -14.0,
-            defaultPitchSemitones: remoteTrack.defaultPitchSemitones ?? 0,
+            catalogVersion: remoteTrack.catalogVersion,
+            defaultPitchSemitones: 0,
             musicalKey: remoteTrack.musicalKey,
+            hasRealAudio: Boolean(remoteTrack.hasRealAudio),
+            instrumentalUrl: remoteTrack.instrumentalUrl,
+            vocalsUrl: remoteTrack.vocalsUrl,
             lyrics,
             cachedAt: new Date().toISOString(),
           };
           await db.put('catalog', updatedRecord);
           existing.set(remoteTrack.trackId, updatedRecord);
+
+          // Pré-baixa stems reais para o cache OPFS offline assim que uma faixa real é publicada
+          if (
+            remoteTrack.hasRealAudio &&
+            remoteTrack.instrumentalUrl &&
+            remoteTrack.vocalsUrl &&
+            becameRealAudio
+          ) {
+            const cleanBase = baseUrl.replace(/\/+$/, '');
+            void Promise.all([
+              fetch(`${cleanBase}${remoteTrack.instrumentalUrl}`),
+              fetch(`${cleanBase}${remoteTrack.vocalsUrl}`),
+            ])
+              .then(async ([instRes, vocRes]) => {
+                if (!instRes.ok || !vocRes.ok) return;
+                const [instBuf, vocBuf] = await Promise.all([
+                  instRes.arrayBuffer(),
+                  vocRes.arrayBuffer(),
+                ]);
+                await Promise.all([
+                  saveStemMedia(remoteTrack.trackId, 'instrumental', instBuf),
+                  saveStemMedia(remoteTrack.trackId, 'vocals', vocBuf),
+                ]);
+              })
+              .catch(() => undefined);
+          }
         }
       }
 
@@ -566,36 +596,62 @@ export function App() {
     return () => clearInterval(timer);
   }, [stageMode]);
 
-  const loadCurrentItemIfNeeded = useCallback(async (item: LocalQueueItem) => {
-    const engine = engineRef.current;
-    if (!engine) return false;
-    if (loadedItemIdRef.current === item.id && engine.getState().status !== 'idle') {
-      return true;
-    }
+  const loadCurrentItemIfNeeded = useCallback(
+    async (item: LocalQueueItem) => {
+      const engine = engineRef.current;
+      if (!engine) return false;
+      if (loadedItemIdRef.current === item.id && engine.getState().status !== 'idle') {
+        return true;
+      }
 
-    let [instBuf, vocBuf] = await Promise.all([
-      loadStemMedia(item.trackId, 'instrumental'),
-      loadStemMedia(item.trackId, 'vocals'),
-    ]);
-
-    if (!instBuf || !vocBuf) {
       const track = catalogRef.current.find((t) => t.trackId === item.trackId);
       if (!track) return false;
-      const generated = synthesizeFallbackTrackStems(track.lyrics);
-      await Promise.all([
-        saveStemMedia(item.trackId, 'instrumental', generated.instrumentalWav),
-        saveStemMedia(item.trackId, 'vocals', generated.vocalsWav),
-      ]);
-      instBuf = generated.instrumentalWav;
-      vocBuf = generated.vocalsWav;
-    }
 
-    await engine.loadStems(instBuf, vocBuf);
-    const track = catalogRef.current.find((t) => t.trackId === item.trackId);
-    engine.setPitchSemitones(track?.defaultPitchSemitones ?? item.pitchSemitones ?? 0);
-    loadedItemIdRef.current = item.id;
-    return true;
-  }, []);
+      let [instBuf, vocBuf] = await Promise.all([
+        loadStemMedia(item.trackId, 'instrumental'),
+        loadStemMedia(item.trackId, 'vocals'),
+      ]);
+
+      if ((!instBuf || !vocBuf) && track.hasRealAudio && track.instrumentalUrl && track.vocalsUrl) {
+        const effectiveBase = (apiBaseUrl || getEffectiveApiBaseUrl() || '').replace(/\/+$/, '');
+        if (!effectiveBase) return false;
+        const [instRes, vocRes] = await Promise.all([
+          fetch(`${effectiveBase}${track.instrumentalUrl}`),
+          fetch(`${effectiveBase}${track.vocalsUrl}`),
+        ]);
+        if (!instRes.ok || !vocRes.ok) {
+          return false;
+        }
+        const [downloadedInst, downloadedVoc] = await Promise.all([
+          instRes.arrayBuffer(),
+          vocRes.arrayBuffer(),
+        ]);
+        await Promise.all([
+          saveStemMedia(item.trackId, 'instrumental', downloadedInst),
+          saveStemMedia(item.trackId, 'vocals', downloadedVoc),
+        ]);
+        instBuf = downloadedInst;
+        vocBuf = downloadedVoc;
+      }
+
+      if (!instBuf || !vocBuf) {
+        if (track.hasRealAudio) return false;
+        const generated = synthesizeFallbackTrackStems(track.lyrics);
+        await Promise.all([
+          saveStemMedia(item.trackId, 'instrumental', generated.instrumentalWav),
+          saveStemMedia(item.trackId, 'vocals', generated.vocalsWav),
+        ]);
+        instBuf = generated.instrumentalWav;
+        vocBuf = generated.vocalsWav;
+      }
+
+      await engine.loadStems(instBuf, vocBuf);
+      engine.setPitchSemitones(0);
+      loadedItemIdRef.current = item.id;
+      return true;
+    },
+    [apiBaseUrl],
+  );
 
   // Reprodução 100% automática: detecta música na cabeça da fila e inicia sozinho
   useEffect(() => {

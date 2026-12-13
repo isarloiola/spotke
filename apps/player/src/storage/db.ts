@@ -10,8 +10,12 @@ export interface CachedTrackRecord {
   isOriginal: boolean;
   durationMs: number;
   lufsIntegrated: number;
+  catalogVersion?: number;
   defaultPitchSemitones?: number;
   musicalKey?: string;
+  hasRealAudio?: boolean;
+  instrumentalUrl?: string;
+  vocalsUrl?: string;
   lyrics: LyricsDocument;
   cachedAt: string;
 }

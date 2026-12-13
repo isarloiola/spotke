@@ -331,7 +331,16 @@ export class BarOperationsService {
         durationMs: t.durationMs,
         catalogVersion: t.catalogVersion,
         defaultPitchSemitones: t.defaultPitchSemitones ?? 0,
-        musicalKey: t.musicalKey,
+        musicalKey: t.detectedMusicalKey ?? t.musicalKey,
+        detectedMusicalKey: t.detectedMusicalKey ?? t.musicalKey,
+        detectedBpm: t.detectedBpm,
+        hasRealAudio: Boolean(t.hasRealAudio),
+        instrumentalUrl: t.hasRealAudio
+          ? (t.instrumentalUrl ?? `/api/v1/tracks/${t.trackId}/media?stem=instrumental`)
+          : undefined,
+        vocalsUrl: t.hasRealAudio
+          ? (t.vocalsUrl ?? `/api/v1/tracks/${t.trackId}/media?stem=vocals`)
+          : undefined,
         lyrics: t.lyrics,
         instrumentalKey: `tracks/${t.trackId}/instrumental.m4a`,
         vocalsKey: `tracks/${t.trackId}/vocals.m4a`,
@@ -356,7 +365,10 @@ export class BarOperationsService {
       return {
         ...item,
         defaultPitchSemitones: full?.defaultPitchSemitones ?? 0,
-        musicalKey: full?.musicalKey,
+        musicalKey: full?.detectedMusicalKey ?? full?.musicalKey,
+        detectedMusicalKey: full?.detectedMusicalKey ?? full?.musicalKey,
+        detectedBpm: full?.detectedBpm,
+        hasRealAudio: Boolean(full?.hasRealAudio),
         composerHandle: full?.composerHandle ?? '',
         socialLinks: full?.socialLinks ?? {},
       };

@@ -17,6 +17,11 @@ export interface CatalogSearchItem {
   catalogVersion: number;
   defaultPitchSemitones?: number;
   musicalKey?: string;
+  detectedMusicalKey?: string;
+  detectedBpm?: number;
+  hasRealAudio?: boolean;
+  instrumentalUrl?: string;
+  vocalsUrl?: string;
 }
 
 export interface CatalogSearchResult {
