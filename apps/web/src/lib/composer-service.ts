@@ -23,6 +23,7 @@ import {
   enqueueLocalGpuTrackJob,
   type LocalGpuAnalysisResult,
   type LocalGpuProcessingProgress,
+  type TrackSyncReport,
 } from './local-gpu-runner';
 import {
   deleteLocalTrackMedia,
@@ -70,6 +71,7 @@ export interface ComposerTrackRecord {
   detectedBpm: number | null;
   waveformPeaks: number[] | null;
   alignmentMethod: string | null;
+  syncReport: TrackSyncReport | null;
   hasRealAudio: boolean;
   rawLyricsText: string;
   hasSeparateInstrumental: boolean;
@@ -150,6 +152,7 @@ export class ComposerPortalService {
       detectedBpm: 92,
       waveformPeaks: null,
       alignmentMethod: null,
+      syncReport: null,
       hasRealAudio: false,
       rawLyricsText: rawLyrics,
       hasSeparateInstrumental: false,
@@ -273,6 +276,7 @@ export class ComposerPortalService {
       detectedBpm: null,
       waveformPeaks: null,
       alignmentMethod: null,
+      syncReport: null,
       hasRealAudio: false,
       rawLyricsText: input.rawLyricsText,
       hasSeparateInstrumental: input.hasSeparateInstrumental ?? false,
@@ -330,18 +334,21 @@ export class ComposerPortalService {
     track.defaultPitchSemitones = 0;
     track.waveformPeaks = analysis.waveformPeaks;
     track.alignmentMethod = analysis.alignmentMethod ?? null;
+    track.syncReport = analysis.syncReport ?? null;
     track.hasRealAudio = true;
     track.instrumentalKey = `tracks/${track.id}/instrumental.m4a`;
     track.vocalsKey = `tracks/${track.id}/vocals.m4a`;
     track.lyricsKey = `tracks/${track.id}/lyrics.json`;
     track.lyrics = lyricsDocumentSchema.parse(analysis.lyrics);
     track.status = preservePublished ? 'published' : 'ready_for_review';
-    const syncedByAi = analysis.alignmentMethod === 'whisper-forced-align';
+    const syncedByAi =
+      analysis.alignmentMethod === 'whisper-verified-align' ||
+      analysis.alignmentMethod === 'whisper-forced-align';
     track.processingProgress = {
       stage: 'completed',
       percent: 100,
       message: syncedByAi
-        ? 'Sincronização automática por IA (Whisper) concluída!'
+        ? 'Sincronização automática verificada por IA (Whisper) concluída!'
         : analysis.usedGpu
           ? 'Separação concluída na GTX 1050 Ti!'
           : 'Separação e análise concluídas!',
@@ -507,7 +514,10 @@ export class ComposerPortalService {
     };
   }
 
-  async realignTrackWithAi(trackId: string): Promise<{
+  async realignTrackWithAi(
+    trackId: string,
+    overrideLyricsText?: string,
+  ): Promise<{
     track: ComposerTrackRecord;
     job: ComposerAudioJobRecord;
   }> {
@@ -546,10 +556,17 @@ export class ComposerPortalService {
       );
     }
 
+    const trimmedOverride = overrideLyricsText?.trim();
     const latestLyricsText =
-      track.lyrics && track.lyrics.lines.length > 0
-        ? track.lyrics.lines.map((l) => l.text).join('\n')
-        : track.rawLyricsText;
+      trimmedOverride && trimmedOverride.length > 0
+        ? trimmedOverride
+        : track.lyrics && track.lyrics.lines.length > 0
+          ? track.lyrics.lines.map((l) => l.text).join('\n')
+          : track.rawLyricsText;
+
+    if (trimmedOverride && trimmedOverride.length > 0) {
+      track.rawLyricsText = trimmedOverride;
+    }
 
     const wasPublished = track.status === 'published';
     const nowIso = new Date().toISOString();

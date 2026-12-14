@@ -17,6 +17,39 @@ export interface LocalGpuProcessingProgress {
   error?: string | null;
 }
 
+export interface TrackSyncLineStatus {
+  lineIndex: number;
+  status: 'verified' | 'repaired' | 'warning';
+  confidence: number;
+  reason?: string | null;
+}
+
+export interface RemovedUnsungLine {
+  originalIndex: number;
+  text: string;
+  reason: string;
+}
+
+export interface UnmatchedAudioPhrase {
+  startMs: number;
+  endMs: number;
+  heardText: string;
+  suggestedLine?: string;
+}
+
+export interface TrackSyncReport {
+  overallConfidence: number;
+  totalInputLines: number;
+  keptLines: number;
+  verifiedLines: number;
+  repairedLines: number;
+  warningLines: number;
+  passes: number;
+  removedUnsungLines: RemovedUnsungLine[];
+  unmatchedAudioPhrases: UnmatchedAudioPhrase[];
+  lineStatuses: TrackSyncLineStatus[];
+}
+
 export interface LocalGpuAnalysisResult {
   trackId: string;
   durationMs: number;
@@ -26,6 +59,7 @@ export interface LocalGpuAnalysisResult {
   detectedBpm: number;
   waveformPeaks: number[];
   alignmentMethod?: string | null;
+  syncReport?: TrackSyncReport | null;
   lyrics: LyricsDocument;
   usedGpu: boolean;
   segmentSize: number;

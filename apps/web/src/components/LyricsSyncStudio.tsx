@@ -1,12 +1,18 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { LyricsDocument } from '@spotke/shared';
+import type { LyricsDocument, LyricLine } from '@spotke/shared';
 import { KaraokeLyricsView } from '@spotke/ui';
+import type {
+  TrackSyncReport,
+  UnmatchedAudioPhrase,
+} from '@/lib/local-gpu-runner';
 import {
   formatTimecode,
   insertVerseAfter,
   parseTimecode,
+  recomputeInstrumentalBreaks,
+  redistributeLineWords,
   removeVerseAt,
   stampVerseEnd,
   stampVerseStart,
@@ -23,6 +29,7 @@ export interface LyricsSyncStudioProps {
   lufsIntegrated?: number | null;
   waveformPeaks?: number[] | null;
   alignmentMethod?: string | null;
+  syncReport?: TrackSyncReport | null;
   lyrics: LyricsDocument;
   onChange: (next: LyricsDocument) => void;
   onSave: () => Promise<void> | void;
@@ -44,6 +51,7 @@ export function LyricsSyncStudio({
   lufsIntegrated,
   waveformPeaks,
   alignmentMethod,
+  syncReport,
   lyrics,
   onChange,
   onSave,
@@ -60,6 +68,9 @@ export function LyricsSyncStudio({
   const [zoomAroundSelected, setZoomAroundSelected] = useState(true);
   const [tapMode, setTapMode] = useState(false);
   const [showWordsForIdx, setShowWordsForIdx] = useState<number | null>(null);
+  const [onlyWarnings, setOnlyWarnings] = useState(false);
+  const [showRemovedVerses, setShowRemovedVerses] = useState(false);
+  const [showMissingPhrases, setShowMissingPhrases] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
 
   // Inputs temporários de timecode para digitação confortável sem sobrescrever enquanto digita
@@ -367,9 +378,12 @@ export function LyricsSyncStudio({
           >
             {hasRealAudio ? 'Áudio Real Separado (GPU)' : 'Faixa Demonstração'}
           </span>
-          {alignmentMethod === 'whisper-forced-align' ? (
+          {alignmentMethod === 'whisper-verified-align' ||
+          alignmentMethod === 'whisper-forced-align' ? (
             <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-bold text-sky-300">
-              Sincronizado por IA (Whisper)
+              {alignmentMethod === 'whisper-verified-align'
+                ? 'Verificado por IA (Whisper)'
+                : 'Sincronizado por IA (Whisper)'}
             </span>
           ) : (
             hasRealAudio && (
@@ -406,6 +420,143 @@ export function LyricsSyncStudio({
           {formatTimecode(currentTimeMs)} / {formatTimecode(durationMs)}
         </span>
       </div>
+
+      {/* Relatório de Verificação IA (aderência letra vs. voz cantada) */}
+      {syncReport && (
+        <div className="space-y-2 rounded-2xl border border-zinc-800 bg-zinc-950/90 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-white">Verificação IA:</span>
+              <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-bold text-emerald-300">
+                Aderência {syncReport.overallConfidence}%
+              </span>
+              <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-zinc-200">
+                {syncReport.verifiedLines} verificados
+              </span>
+              {syncReport.repairedLines > 0 && (
+                <span className="rounded-full bg-sky-500/15 px-2 py-0.5 font-bold text-sky-300">
+                  {syncReport.repairedLines} auto-corrigidos
+                </span>
+              )}
+              {syncReport.warningLines > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyWarnings((prev) => !prev)}
+                  className={`cursor-pointer rounded-full px-2.5 py-0.5 font-bold transition ${
+                    onlyWarnings
+                      ? 'bg-amber-500 text-zinc-950'
+                      : 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                  }`}
+                >
+                  {onlyWarnings
+                    ? `Mostrando alertas (${syncReport.warningLines}) · Ver todos`
+                    : `${syncReport.warningLines} para revisar`}
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {syncReport.removedUnsungLines.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowRemovedVerses((v) => !v)}
+                  className="cursor-pointer rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-300 hover:bg-sky-500/20"
+                >
+                  {syncReport.removedUnsungLines.length} não cantados removidos{' '}
+                  {showRemovedVerses ? '▲' : '▼'}
+                </button>
+              )}
+              {syncReport.unmatchedAudioPhrases.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowMissingPhrases((v) => !v)}
+                  className="cursor-pointer rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-bold text-amber-300 hover:bg-amber-500/20"
+                >
+                  {syncReport.unmatchedAudioPhrases.length} trechos extras no áudio{' '}
+                  {showMissingPhrases ? '▲' : '▼'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showRemovedVerses && syncReport.removedUnsungLines.length > 0 && (
+            <div className="space-y-1 rounded-xl border border-sky-500/30 bg-sky-500/10 p-2.5 text-[11px] text-sky-200">
+              <p className="font-bold">
+                Versos da letra colada que não existem neste áudio (removidos automaticamente):
+              </p>
+              <ul className="list-disc space-y-0.5 pl-4 text-sky-100/90">
+                {syncReport.removedUnsungLines.map((item) => (
+                  <li key={item.originalIndex}>
+                    Linha #{item.originalIndex + 1}: &ldquo;{item.text}&rdquo;
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {showMissingPhrases && syncReport.unmatchedAudioPhrases.length > 0 && (
+            <div className="space-y-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-100">
+              <p className="font-bold text-amber-300">
+                Trechos cantados no áudio sem verso correspondente na letra:
+              </p>
+              {syncReport.unmatchedAudioPhrases.map((phrase: UnmatchedAudioPhrase, pIdx: number) => {
+                const insertText = phrase.suggestedLine ?? phrase.heardText;
+                return (
+                  <div
+                    key={`${phrase.startMs}-${pIdx}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/20 bg-zinc-950/70 px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => seekToMs(phrase.startMs)}
+                        className="mr-2 cursor-pointer font-mono font-bold text-amber-300 underline"
+                      >
+                        {formatTimecode(phrase.startMs)}–{formatTimecode(phrase.endMs)}
+                      </button>
+                      <span className="text-zinc-200">
+                        {phrase.suggestedLine
+                          ? `${phrase.suggestedLine} (ouvido: "${phrase.heardText}")`
+                          : `"${phrase.heardText}"`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const startMs = clamp(phrase.startMs, 0, Math.max(0, durationMs - 200));
+                        const endMs = clamp(phrase.endMs, startMs + 200, durationMs);
+                        const nextLines: LyricLine[] = [
+                          ...lyrics.lines,
+                          {
+                            index: lyrics.lines.length,
+                            section: insertText.toLowerCase().includes('refr')
+                              ? 'refrao'
+                              : 'verso-1',
+                            startMs,
+                            endMs,
+                            text: insertText,
+                            words: redistributeLineWords(insertText, startMs, endMs),
+                          },
+                        ]
+                          .sort((a, b) => a.startMs - b.startMs)
+                          .map((l, idx) => ({ ...l, index: idx }));
+                        onChange({
+                          ...lyrics,
+                          lines: nextLines,
+                          instrumentalBreaks: recomputeInstrumentalBreaks(nextLines, durationMs),
+                        });
+                      }}
+                      className="shrink-0 cursor-pointer rounded bg-amber-500 px-2 py-0.5 font-extrabold text-zinc-950 hover:bg-amber-400"
+                    >
+                      + Inserir verso
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Prévia visual igual à TV */}
       <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-4">
@@ -582,6 +733,10 @@ export function LyricsSyncStudio({
       {/* Lista de versos editável (Início, Fim e Texto) */}
       <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
         {lyrics.lines.map((line, idx) => {
+          const lineStatus = syncReport?.lineStatuses.find((s) => s.lineIndex === idx);
+          if (onlyWarnings && lineStatus?.status !== 'warning') {
+            return null;
+          }
           const isSelected = idx === safeSelectedIdx;
           const isCurrent =
             currentTimeMs >= line.startMs && currentTimeMs <= line.endMs;
@@ -617,6 +772,25 @@ export function LyricsSyncStudio({
                 >
                   ▶ #{idx + 1}
                 </button>
+
+                {lineStatus && (
+                  <span
+                    title={lineStatus.reason ?? `Confiança ${lineStatus.confidence}%`}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                      lineStatus.status === 'verified'
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : lineStatus.status === 'repaired'
+                          ? 'bg-sky-500/15 text-sky-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {lineStatus.status === 'verified'
+                      ? 'OK'
+                      : lineStatus.status === 'repaired'
+                        ? 'Auto-corrigido'
+                        : 'Revisar'}
+                  </span>
+                )}
 
                 <input
                   type="text"

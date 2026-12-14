@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BPS_SCALE, type LyricsDocument } from '@spotke/shared';
+import type { TrackSyncReport } from '@/lib/local-gpu-runner';
 import { formatTimecode } from '@/lib/lyrics-editor-utils';
 import { LyricsSyncStudio } from './LyricsSyncStudio';
 
@@ -40,6 +41,7 @@ interface ComposerTrackView {
   detectedBpm?: number | null;
   waveformPeaks?: number[] | null;
   alignmentMethod?: string | null;
+  syncReport?: TrackSyncReport | null;
   hasRealAudio?: boolean;
   processingProgress?: ProcessingProgressView | null;
   status: string;
@@ -211,11 +213,14 @@ export function ComposerPortalClient() {
           setSelectedId(updated.id);
           setDraftLyrics(updated.lyrics);
           setActiveTab('review');
+          const isAiAligned =
+            updated.alignmentMethod === 'whisper-verified-align' ||
+            updated.alignmentMethod === 'whisper-forced-align';
           setFeedback({
             type: 'ok',
             text: `${
-              updated.alignmentMethod === 'whisper-forced-align'
-                ? 'Sincronização automática por IA (Whisper) concluída!'
+              isAiAligned
+                ? 'Sincronização automática verificada por IA (Whisper) concluída!'
                 : 'Separação concluída na GTX 1050 Ti!'
             } Tom detectado: ${updated.detectedMusicalKey ?? 'Original'} · ${
               updated.detectedBpm ?? '--'
@@ -474,8 +479,14 @@ export function ComposerPortalClient() {
   const handleRealignTrack = async (trackId: string) => {
     setFeedback(null);
     try {
+      const lyricsText = draftLyrics?.lines
+        .map((l) => l.text.trim())
+        .filter(Boolean)
+        .join('\n');
       const res = await fetch(`/api/v1/tracks/${encodeURIComponent(trackId)}/realign`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(lyricsText ? { lyricsText } : {}),
       });
       const data = (await res.json()) as {
         track?: ComposerTrackView;
@@ -938,6 +949,7 @@ export function ComposerPortalClient() {
                   lufsIntegrated={selectedTrack.lufsIntegrated}
                   waveformPeaks={selectedTrack.waveformPeaks}
                   alignmentMethod={selectedTrack.alignmentMethod}
+                  syncReport={selectedTrack.syncReport}
                   lyrics={draftLyrics}
                   onChange={setDraftLyrics}
                   onSave={handleSaveLyrics}

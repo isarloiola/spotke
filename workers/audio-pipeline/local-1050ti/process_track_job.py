@@ -26,6 +26,15 @@ PIPELINE_SRC = Path(__file__).resolve().parents[1] / "src"
 if str(PIPELINE_SRC) not in sys.path:
     sys.path.insert(0, str(PIPELINE_SRC))
 
+KIT_DIR = Path(__file__).resolve().parent
+if str(KIT_DIR) not in sys.path:
+    sys.path.insert(0, str(KIT_DIR))
+
+from lyrics_verifier import (  # noqa: E402
+    extract_asr_words,
+    reconcile_lyrics_with_asr,
+    verify_and_repair_lyrics,
+)
 from spotke_pipeline.loudness import (  # noqa: E402
     build_apply_gain_and_encode_cmd,
     build_loudnorm_measure_cmd,
@@ -458,6 +467,19 @@ def build_lyrics_from_aligned_segments(
     }
 
 
+def _extract_segment_mean_probs(aligned_segments: Sequence[Any]) -> list[float | None]:
+    probs: list[float | None] = []
+    for seg in aligned_segments:
+        raw_words = seg.get("words", []) if isinstance(seg, dict) else getattr(seg, "words", [])
+        vals: list[float] = []
+        for w in raw_words or []:
+            p = w.get("probability") if isinstance(w, dict) else getattr(w, "probability", None)
+            if p is not None:
+                vals.append(float(p))
+        probs.append((sum(vals) / len(vals)) if vals else None)
+    return probs
+
+
 def _run_forced_alignment_whisper(
     vocals_path: Path,
     raw_lyrics: str,
@@ -468,7 +490,7 @@ def _run_forced_alignment_whisper(
     waveform_peaks: Sequence[float],
     *,
     used_gpu: bool,
-) -> tuple[dict[str, Any], str]:
+) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     raw_lines = [line.strip() for line in raw_lyrics.splitlines() if line.strip()]
     if not raw_lines:
         raw_lines = ["Instrumental"]
@@ -476,8 +498,8 @@ def _run_forced_alignment_whisper(
     _write_status(
         status_file,
         "aligning",
-        91,
-        "Sincronizando letra e voz automaticamente com IA (Whisper small)...",
+        88,
+        "Ouvindo vocal separado para verificar aderencia da letra (Whisper ASR + VAD)...",
         used_gpu=used_gpu,
     )
 
@@ -486,51 +508,140 @@ def _run_forced_alignment_whisper(
         import torch
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        clean_text = "\n".join(raw_lines)
         model = None
+        asr_result = None
+        align_result = None
+        reconciled: dict[str, Any] | None = None
+
+        def run_with_model(loaded_model: Any) -> tuple[Any, dict[str, Any], Any]:
+            asr_res = loaded_model.transcribe(
+                str(vocals_path),
+                language="pt",
+                vad=True,
+                word_timestamps=True,
+                regroup=False,
+            )
+            asr_words = extract_asr_words(getattr(asr_res, "segments", []) or [])
+            rec = reconcile_lyrics_with_asr(raw_lines, asr_words, duration_ms)
+
+            _write_status(
+                status_file,
+                "aligning",
+                93,
+                "Alinhando versos verificados palavra por palavra (Whisper + VAD)...",
+                used_gpu=used_gpu,
+            )
+
+            kept_text = "\n".join(rec["keptLines"])
+            al_res = loaded_model.align(
+                str(vocals_path),
+                kept_text,
+                language="pt",
+                original_split=True,
+                vad=True,
+            )
+            return asr_res, rec, al_res
+
+        def make_repair_fn(loaded_model: Any):
+            try:
+                import librosa
+
+                voc_16k, sr = librosa.load(str(vocals_path), sr=16000, mono=True)
+            except Exception:
+                return None
+
+            if len(voc_16k) == 0:
+                return None
+
+            def repair_line(line_text: str, asr_start_ms: int, asr_end_ms: int) -> dict[str, Any] | None:
+                pad_ms = 800
+                offset_ms = max(0, asr_start_ms - pad_ms)
+                end_slice_ms = min(duration_ms, asr_end_ms + pad_ms)
+                s_idx = int((offset_ms / 1000.0) * sr)
+                e_idx = min(len(voc_16k), int((end_slice_ms / 1000.0) * sr))
+                if e_idx - s_idx < int(0.4 * sr):
+                    return None
+                clip = voc_16k[s_idx:e_idx]
+                local_res = loaded_model.align(
+                    clip,
+                    line_text,
+                    language="pt",
+                    original_split=True,
+                    vad=False,
+                )
+                segs = getattr(local_res, "segments", None) or []
+                if not segs:
+                    return None
+                st_s = getattr(segs[0], "start", None)
+                en_s = getattr(segs[-1], "end", None)
+                if st_s is None or en_s is None:
+                    return None
+                return {
+                    "startMs": offset_ms + int(round(float(st_s) * 1000)),
+                    "endMs": offset_ms + int(round(float(en_s) * 1000)),
+                }
+
+            return repair_line
+
         try:
             model = stable_whisper.load_model(
                 "small",
                 device=device,
                 download_root=str(models_dir),
             )
-            result = model.align(
-                str(vocals_path),
-                clean_text,
-                language="pt",
-                original_split=True,
-            )
-        except RuntimeError:
-            if device == "cuda":
-                del model
-                model = None
-                _release_torch_memory()
-                model = stable_whisper.load_model(
-                    "small",
-                    device="cpu",
-                    download_root=str(models_dir),
+            try:
+                asr_result, reconciled, align_result = run_with_model(model)
+            except RuntimeError:
+                if device == "cuda":
+                    del model
+                    model = None
+                    _release_torch_memory()
+                    model = stable_whisper.load_model(
+                        "small",
+                        device="cpu",
+                        download_root=str(models_dir),
+                    )
+                    asr_result, reconciled, align_result = run_with_model(model)
+                else:
+                    raise
+
+            _ = asr_result
+            if align_result is not None and getattr(align_result, "segments", None) and reconciled:
+                kept_lines = reconciled["keptLines"]
+                initial_doc = build_lyrics_from_aligned_segments(
+                    kept_lines,
+                    align_result.segments,
+                    track_id,
+                    duration_ms,
                 )
-                result = model.align(
-                    str(vocals_path),
-                    clean_text,
-                    language="pt",
-                    original_split=True,
+                aligned_probs = (
+                    _extract_segment_mean_probs(align_result.segments)
+                    if len(align_result.segments) == len(kept_lines)
+                    else [None] * len(kept_lines)
                 )
-            else:
-                raise
+
+                _write_status(
+                    status_file,
+                    "verifying",
+                    97,
+                    "Verificando e auto-corrigindo versos divergentes...",
+                    used_gpu=used_gpu,
+                )
+                repair_fn = make_repair_fn(model)
+                verified_doc, sync_report = verify_and_repair_lyrics(
+                    initial_doc,
+                    reconciled["lineAnchors"],
+                    aligned_probs,
+                    reconciled["removedUnsungLines"],
+                    reconciled["unmatchedAudioPhrases"],
+                    len(raw_lines),
+                    repair_line_fn=repair_fn,
+                )
+                return verified_doc, "whisper-verified-align", sync_report
         finally:
             if model is not None:
                 del model
             _release_torch_memory()
-
-        if result is not None and getattr(result, "segments", None):
-            doc = build_lyrics_from_aligned_segments(
-                raw_lines,
-                result.segments,
-                track_id,
-                duration_ms,
-            )
-            return doc, "whisper-forced-align"
     except Exception as exc:
         print(f"[whisper-align] fallback acionado: {exc}", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
@@ -542,7 +653,7 @@ def _run_forced_alignment_whisper(
         duration_ms,
         waveform_peaks,
     )
-    return fallback_doc, "vocal-activity-fallback"
+    return fallback_doc, "vocal-activity-fallback", None
 
 
 def _write_status(
@@ -783,12 +894,8 @@ def main() -> int:
                 except Exception:
                     existing = {}
 
-            raw_dur = existing.get("durationMs")
-            duration_ms = (
-                int(raw_dur)
-                if isinstance(raw_dur, (int, float)) and raw_dur > 0
-                else probe_audio_duration_ms(voc_out)
-            )
+            prev_dur = existing.get("durationMs")
+            duration_ms = probe_audio_duration_ms(voc_out)
             lufs_integrated = (
                 float(existing["lufsIntegrated"])
                 if isinstance(existing.get("lufsIntegrated"), (int, float))
@@ -815,6 +922,14 @@ def main() -> int:
                 if isinstance(existing.get("waveformPeaks"), list)
                 else []
             )
+            if not waveform_peaks or prev_dur != duration_ms:
+                try:
+                    import librosa
+
+                    y_voc_re, _ = librosa.load(str(voc_out), sr=8000, mono=True)
+                    waveform_peaks = compute_waveform_peaks_from_samples(y_voc_re.tolist(), num_bins=400)
+                except Exception:
+                    pass
             used_gpu = bool(existing.get("usedGpu", True))
             segment_size = (
                 int(existing["segmentSize"])
@@ -822,7 +937,7 @@ def main() -> int:
                 else 0
             )
 
-            lyrics_doc, alignment_method = _run_forced_alignment_whisper(
+            lyrics_doc, alignment_method, sync_report = _run_forced_alignment_whisper(
                 voc_out,
                 raw_lyrics,
                 args.track_id,
@@ -842,6 +957,7 @@ def main() -> int:
                 "detectedBpm": detected_bpm,
                 "waveformPeaks": waveform_peaks,
                 "alignmentMethod": alignment_method,
+                "syncReport": sync_report,
                 "lyrics": lyrics_doc,
                 "usedGpu": used_gpu,
                 "segmentSize": segment_size,
@@ -923,18 +1039,27 @@ def main() -> int:
                 text=True,
             )
 
+            # Usa a duracao real dos stems decodificados/codificados para evitar cabecalhos MP3 VBR imprecisos
+            try:
+                duration_ms = probe_audio_duration_ms(inst_out)
+            except Exception:
+                try:
+                    duration_ms = probe_audio_duration_ms(voc_out)
+                except Exception:
+                    pass
+
             _write_status(
                 status_file,
                 "analyzing",
-                86,
-                "Detectando tom, BPM, forma de onda e alinhamento inicial...",
+                84,
+                "Detectando tom, BPM, forma de onda e verificando letra...",
                 used_gpu=used_gpu,
             )
 
             # Analisa os WAVs originais antes de sair do TemporaryDirectory (evita depender de decoder m4a)
             detected_key, detected_bpm, waveform_peaks = _analyze_audio_features(inst_src, voc_src)
 
-            lyrics_doc, alignment_method = _run_forced_alignment_whisper(
+            lyrics_doc, alignment_method, sync_report = _run_forced_alignment_whisper(
                 voc_src,
                 raw_lyrics,
                 args.track_id,
@@ -954,6 +1079,7 @@ def main() -> int:
             "detectedBpm": detected_bpm,
             "waveformPeaks": waveform_peaks,
             "alignmentMethod": alignment_method,
+            "syncReport": sync_report,
             "lyrics": lyrics_doc,
             "usedGpu": used_gpu,
             "segmentSize": segment_size,

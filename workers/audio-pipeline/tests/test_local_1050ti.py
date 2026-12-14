@@ -11,6 +11,11 @@ LOCAL_KIT_ROOT = Path(__file__).resolve().parents[1] / "local-1050ti"
 if str(LOCAL_KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(LOCAL_KIT_ROOT))
 
+from lyrics_verifier import (  # noqa: E402
+    extract_asr_words,
+    reconcile_lyrics_with_asr,
+    verify_and_repair_lyrics,
+)
 from process_track_job import (  # noqa: E402
     _run_forced_alignment_whisper,
     align_lyrics_with_vocal_activity,
@@ -114,10 +119,25 @@ class Local1050TiWorkerTests(unittest.TestCase):
 
     def test_whisper_forced_alignment_does_not_pass_unsupported_fp16(self) -> None:
         captured_calls: list[dict[str, object]] = []
+        transcribe_calls: list[dict[str, object]] = []
 
         class FakeModel:
-            def align(self, audio_path: str, text: str, **kwargs: object) -> object:
-                self.assert_kwargs = kwargs
+            def transcribe(self, audio_path: str, **kwargs: object) -> object:
+                transcribe_calls.append({"audio_path": audio_path, **kwargs})
+                return types.SimpleNamespace(
+                    segments=[
+                        {
+                            "start": 2.0,
+                            "end": 5.0,
+                            "words": [
+                                {"word": "Primeira", "start": 2.0, "end": 3.4, "probability": 0.9},
+                                {"word": "linha", "start": 3.5, "end": 5.0, "probability": 0.92},
+                            ],
+                        }
+                    ]
+                )
+
+            def align(self, audio_path: object, text: str, **kwargs: object) -> object:
                 if "fp16" in kwargs:
                     raise TypeError("got unexpected keyword argument(s): fp16")
                 captured_calls.append({"audio_path": audio_path, "text": text, **kwargs})
@@ -127,8 +147,8 @@ class Local1050TiWorkerTests(unittest.TestCase):
                             "start": 2.0,
                             "end": 5.0,
                             "words": [
-                                {"word": "Primeira", "start": 2.0, "end": 3.4},
-                                {"word": "linha", "start": 3.5, "end": 5.0},
+                                {"word": "Primeira", "start": 2.0, "end": 3.4, "probability": 0.9},
+                                {"word": "linha", "start": 3.5, "end": 5.0, "probability": 0.92},
                             ],
                         }
                     ]
@@ -153,7 +173,7 @@ class Local1050TiWorkerTests(unittest.TestCase):
                 sys.modules,
                 {"stable_whisper": fake_stable, "torch": fake_torch},
             ):
-                doc, method = _run_forced_alignment_whisper(
+                doc, method, sync_report = _run_forced_alignment_whisper(
                     voc_path,
                     "Primeira linha",
                     "11111111-1111-4111-8111-111111111101",
@@ -164,13 +184,150 @@ class Local1050TiWorkerTests(unittest.TestCase):
                     used_gpu=True,
                 )
 
-        self.assertEqual(method, "whisper-forced-align")
+        self.assertEqual(method, "whisper-verified-align")
+        self.assertEqual(len(transcribe_calls), 1)
+        self.assertIs(transcribe_calls[0].get("vad"), True)
         self.assertEqual(len(captured_calls), 1)
         self.assertEqual(captured_calls[0].get("language"), "pt")
         self.assertIs(captured_calls[0].get("original_split"), True)
+        self.assertIs(captured_calls[0].get("vad"), True)
         self.assertNotIn("fp16", captured_calls[0])
         self.assertEqual(doc["lines"][0]["startMs"], 2_000)
         self.assertEqual(doc["lines"][0]["endMs"], 5_000)
+        assert sync_report is not None
+        self.assertEqual(sync_report["verifiedLines"], 1)
+
+    def test_reconcile_lyrics_removes_unsung_tail_keeps_phonetic_and_detects_missing(self) -> None:
+        raw_lines = [
+            "Chuva forte é Você",
+            "Vento forte é Você",
+            "Moisés, suba em meu lugar",
+            "Eu vou subir",
+            "A nuvem que aponta o destino",
+            "É Você",
+        ]
+        # ASR com homófonos reais do Whisper ("Juro a forte", "bozais") + uma repetição extra antes do final
+        asr_segments = [
+            {"start": 10.0, "end": 13.0, "text": "Juro a forte é você"},
+            {"start": 14.0, "end": 16.5, "text": "Vento forte é você"},
+            {"start": 18.0, "end": 21.0, "text": "bozais sopar em meu lugar"},
+            {"start": 23.0, "end": 26.5, "text": "Chuva forte é você"},
+            {"start": 27.0, "end": 29.0, "text": "Eu vou subir"},
+        ]
+        asr_words = extract_asr_words(asr_segments)
+        rec = reconcile_lyrics_with_asr(raw_lines, asr_words, 60_000)
+
+        self.assertEqual(rec["keptLines"], raw_lines[:4])
+        self.assertEqual(len(rec["removedUnsungLines"]), 2)
+        self.assertEqual(rec["removedUnsungLines"][0]["text"], "A nuvem que aponta o destino")
+        self.assertEqual(len(rec["unmatchedAudioPhrases"]), 1)
+        self.assertEqual(rec["unmatchedAudioPhrases"][0]["suggestedLine"], "Chuva forte é Você")
+
+    def test_reconcile_does_not_drop_isolated_single_misheard_line_in_middle(self) -> None:
+        raw_lines = [
+            "Primeira frase normal",
+            "Palavra muito rara Xyzzy",
+            "Terceira frase cantada",
+            "Quarta frase final",
+        ]
+        asr_segments = [
+            {"start": 2.0, "end": 5.0, "text": "Primeira frase normal"},
+            {"start": 6.0, "end": 8.0, "text": "hmm lalala"},
+            {"start": 9.0, "end": 12.0, "text": "Terceira frase cantada"},
+            {"start": 13.0, "end": 16.0, "text": "Quarta frase final"},
+        ]
+        rec = reconcile_lyrics_with_asr(raw_lines, extract_asr_words(asr_segments), 20_000)
+        self.assertEqual(rec["keptLines"], raw_lines)
+        self.assertEqual(rec["removedUnsungLines"], [])
+
+    def test_verify_and_repair_fixes_crushed_and_stretched_lines_from_asr_anchors(self) -> None:
+        raw_lines = [
+            "O vento que abre o caminho é Você",
+            "É Você",
+            "A nuvem que aponta o destino",
+            "É Você",
+            "Mais perto do monte",
+        ]
+        # Simula os 3 bugs reais encontrados: #1 esmagado (0.28s), #2 esticado (10.99s), #3 esticado (11.52s)
+        bad_doc = {
+            "schemaVersion": 1,
+            "trackId": "11111111-1111-4111-8111-111111111101",
+            "language": "pt-BR",
+            "durationMs": 90_000,
+            "instrumentalBreaks": [],
+            "lines": [
+                {
+                    "index": 0,
+                    "section": "verso-1",
+                    "startMs": 27_440,
+                    "endMs": 31_550,
+                    "text": raw_lines[0],
+                    "words": [{"text": w, "t0": 27_440, "t1": 31_550} for w in raw_lines[0].split()],
+                },
+                {
+                    "index": 1,
+                    "section": "verso-1",
+                    "startMs": 37_030,
+                    "endMs": 37_310,
+                    "text": raw_lines[1],
+                    "words": [{"text": "É", "t0": 37_030, "t1": 37_150}, {"text": "Você", "t0": 37_160, "t1": 37_310}],
+                },
+                {
+                    "index": 2,
+                    "section": "verso-1",
+                    "startMs": 37_310,
+                    "endMs": 48_300,
+                    "text": raw_lines[2],
+                    "words": [{"text": w, "t0": 37_310, "t1": 48_300} for w in raw_lines[2].split()],
+                },
+                {
+                    "index": 3,
+                    "section": "verso-1",
+                    "startMs": 62_000,
+                    "endMs": 73_520,
+                    "text": raw_lines[3],
+                    "words": [{"text": "É", "t0": 62_000, "t1": 62_200}, {"text": "Você", "t0": 62_200, "t1": 73_520}],
+                },
+                {
+                    "index": 4,
+                    "section": "verso-2",
+                    "startMs": 73_520,
+                    "endMs": 76_160,
+                    "text": raw_lines[4],
+                    "words": [{"text": w, "t0": 73_520, "t1": 76_160} for w in raw_lines[4].split()],
+                },
+            ],
+        }
+        anchors = [
+            {"originalIndex": 0, "text": raw_lines[0], "asrMatchScore": 0.90, "asrStartMs": 27_400, "asrEndMs": 31_500},
+            {"originalIndex": 1, "text": raw_lines[1], "asrMatchScore": 1.00, "asrStartMs": 36_770, "asrEndMs": 37_820},
+            {"originalIndex": 2, "text": raw_lines[2], "asrMatchScore": 0.78, "asrStartMs": 45_440, "asrEndMs": 47_900},
+            {"originalIndex": 3, "text": raw_lines[3], "asrMatchScore": 1.00, "asrStartMs": 61_380, "asrEndMs": 65_500},
+            {"originalIndex": 4, "text": raw_lines[4], "asrMatchScore": 0.95, "asrStartMs": 73_500, "asrEndMs": 76_160},
+        ]
+        probs = [0.78, 0.01, 0.07, 0.40, 0.85]
+
+        fixed_doc, report = verify_and_repair_lyrics(
+            bad_doc,
+            anchors,
+            probs,
+            [],
+            [],
+            len(raw_lines),
+        )
+
+        self.assertEqual(report["repairedLines"], 3)
+        self.assertEqual(report["warningLines"], 0)
+        self.assertGreaterEqual(report["overallConfidence"], 80)
+
+        l1 = fixed_doc["lines"][1]
+        l2 = fixed_doc["lines"][2]
+        l3 = fixed_doc["lines"][3]
+        self.assertEqual((l1["startMs"], l1["endMs"]), (36_770, 37_820))
+        self.assertEqual((l2["startMs"], l2["endMs"]), (45_440, 47_900))
+        self.assertEqual((l3["startMs"], l3["endMs"]), (61_380, 65_500))
+        # Pausas instrumentais restauradas entre 37.82..45.44 e 65.50..73.52
+        self.assertGreaterEqual(len(fixed_doc["instrumentalBreaks"]), 3)
 
 
 if __name__ == "__main__":
