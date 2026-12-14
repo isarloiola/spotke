@@ -286,7 +286,11 @@ export function stampVerseEnd(
   return updateVerseTiming(doc, lineIndex, { endMs: clampedEnd });
 }
 
-export function insertVerseAfter(doc: LyricsDocument, lineIndex: number): LyricsDocument {
+export function insertVerseAfter(
+  doc: LyricsDocument,
+  lineIndex: number,
+  options?: { startMs?: number; text?: string },
+): LyricsDocument {
   const cloned = structuredClone(doc);
   const current = cloned.lines[lineIndex];
   if (!current) return cloned;
@@ -298,7 +302,20 @@ export function insertVerseAfter(doc: LyricsDocument, lineIndex: number): Lyrics
   let newStart: number;
   let newEnd: number;
 
-  if (gapLimit - gapStart >= 400) {
+  const requestedStart =
+    typeof options?.startMs === 'number' && Number.isFinite(options.startMs)
+      ? Math.round(options.startMs)
+      : null;
+
+  if (
+    requestedStart !== null &&
+    gapLimit - gapStart >= 400 &&
+    requestedStart >= current.endMs + 20 &&
+    requestedStart <= gapLimit - 400
+  ) {
+    newStart = requestedStart;
+    newEnd = Math.min(gapLimit, newStart + 2_500);
+  } else if (gapLimit - gapStart >= 400) {
     newStart = gapStart;
     newEnd = Math.min(gapLimit, gapStart + 2_500);
   } else {
@@ -312,13 +329,14 @@ export function insertVerseAfter(doc: LyricsDocument, lineIndex: number): Lyrics
     current.endMs = mid;
   }
 
+  const lineText = options?.text?.trim() || 'Novo verso';
   cloned.lines.splice(lineIndex + 1, 0, {
     index: lineIndex + 1,
     section: current.section,
     startMs: newStart,
     endMs: newEnd,
-    text: 'Novo verso',
-    words: redistributeLineWords('Novo verso', newStart, newEnd),
+    text: lineText,
+    words: redistributeLineWords(lineText, newStart, newEnd),
   });
 
   const snapshotWithNewSlot: Array<LyricLine | undefined> = [...doc.lines];
@@ -331,6 +349,89 @@ export function insertVerseAfter(doc: LyricsDocument, lineIndex: number): Lyrics
   );
   cloned.instrumentalBreaks = recomputeInstrumentalBreaks(cloned.lines, cloned.durationMs);
   return cloned;
+}
+
+export function insertVerseAtTime(
+  doc: LyricsDocument,
+  startMs: number,
+  endMs?: number,
+  text = 'Novo verso',
+): { doc: LyricsDocument; insertedIndex: number } {
+  const cloned = structuredClone(doc);
+  const durationMs = cloned.durationMs;
+  const clampedStart = Math.max(0, Math.min(durationMs - 200, Math.round(startMs)));
+
+  let insertPos = 0;
+  for (let i = 0; i < cloned.lines.length; i++) {
+    if (cloned.lines[i]!.startMs <= clampedStart) {
+      insertPos = i + 1;
+    } else {
+      break;
+    }
+  }
+
+  const prevLine = insertPos > 0 ? cloned.lines[insertPos - 1] : undefined;
+  const nextLine = insertPos < cloned.lines.length ? cloned.lines[insertPos] : undefined;
+
+  const minBound = prevLine ? prevLine.endMs + 20 : 0;
+  const maxBound = nextLine ? nextLine.startMs - 20 : durationMs;
+
+  if (maxBound - minBound < 220 && prevLine) {
+    // Sem espaço livre entre vizinhos -> cai para insertVerseAfter no verso anterior
+    const fallbackDoc = insertVerseAfter(doc, insertPos - 1, { startMs: clampedStart, text });
+    return {
+      doc: fallbackDoc,
+      insertedIndex: Math.min(insertPos, fallbackDoc.lines.length - 1),
+    };
+  }
+
+  const safeStart = Math.max(minBound, Math.min(maxBound - 200, clampedStart));
+  const targetEnd =
+    typeof endMs === 'number' && Number.isFinite(endMs)
+      ? Math.round(endMs)
+      : safeStart + 2_500;
+  const safeEnd = Math.min(maxBound, Math.max(safeStart + 200, targetEnd));
+  const cleanText = text.trim() || 'Novo verso';
+
+  const newLine: LyricLine = {
+    index: insertPos,
+    section: cleanText.toLowerCase().includes('refr')
+      ? 'refrao'
+      : prevLine?.section ?? nextLine?.section ?? 'verso-1',
+    startMs: safeStart,
+    endMs: safeEnd,
+    text: cleanText,
+    words: redistributeLineWords(cleanText, safeStart, safeEnd),
+  };
+
+  cloned.lines.splice(insertPos, 0, newLine);
+  const snapshotWithNewSlot: Array<LyricLine | undefined> = [...doc.lines];
+  snapshotWithNewSlot.splice(insertPos, 0, undefined);
+
+  cloned.lines = normalizeSequentialLines(
+    cloned.lines,
+    durationMs,
+    snapshotWithNewSlot,
+  );
+  cloned.instrumentalBreaks = recomputeInstrumentalBreaks(cloned.lines, durationMs);
+  return {
+    doc: cloned,
+    insertedIndex: insertPos,
+  };
+}
+
+export function insertMultipleVerses(
+  doc: LyricsDocument,
+  items: ReadonlyArray<{ startMs: number; endMs: number; text: string }>,
+): LyricsDocument {
+  let current = doc;
+  const sorted = [...items].sort((a, b) => a.startMs - b.startMs);
+  for (const item of sorted) {
+    const cleanText = item.text.trim();
+    if (!cleanText) continue;
+    current = insertVerseAtTime(current, item.startMs, item.endMs, cleanText).doc;
+  }
+  return current;
 }
 
 export function removeVerseAt(doc: LyricsDocument, lineIndex: number): LyricsDocument {

@@ -353,13 +353,77 @@ def reconcile_lyrics_with_asr(
         kept_anchors = anchors
         removed_unsung = []
 
-    # Detecta trechos cantados no ASR não reivindicados pela letra, quebrando em blocos do tamanho de versos
+    # Detecta trechos cantados no ASR não reivindicados pela letra, alinhando aos versos conhecidos da música
     claimed_word_indices: set[int] = set()
     for a in kept_anchors:
         ws = a["asrWordStartIdx"]
         we = a["asrWordEndIdx"]
         if ws is not None and we is not None:
             claimed_word_indices.update(range(ws, we))
+
+    unique_candidates: list[tuple[str, list[str]]] = []
+    seen_norm_cands: set[str] = set()
+    for cand_line, cand_tok in zip(clean_lines, tokenized_lines):
+        if len(cand_tok) < 2:
+            continue
+        key = " ".join(cand_tok)
+        if key not in seen_norm_cands:
+            seen_norm_cands.add(key)
+            unique_candidates.append((cand_line, cand_tok))
+
+    def emit_phrase(s_i: int, e_i: int, forced_suggestion: str | None = None) -> None:
+        c_len = e_i - s_i
+        p_start = int(asr_words[s_i]["startMs"])
+        p_end = min(duration_ms, int(asr_words[e_i - 1]["endMs"]))
+        c_dur = p_end - p_start
+        if not ((c_len >= 2 and c_dur >= 900) or (c_len >= 3 and c_dur >= 600)):
+            return
+        heard_text = " ".join(asr_words[m]["text"] for m in range(s_i, e_i)).strip()
+        suggested = forced_suggestion
+        if suggested is None and len(tokenize_pt(heard_text)) >= 2:
+            best_s = 0.0
+            for cand_line, cand_tok in unique_candidates:
+                sc = _score_line_against_window(cand_tok, asr_words[s_i:e_i])
+                if sc > best_s:
+                    best_s = sc
+                    suggested = cand_line
+            if best_s < 0.58:
+                suggested = None
+        entry: dict[str, Any] = {
+            "startMs": p_start,
+            "endMs": p_end,
+            "heardText": heard_text,
+        }
+        if suggested:
+            entry["suggestedLine"] = suggested
+        unmatched_phrases.append(entry)
+
+    def match_known_at_cursor(pos: int, limit_e: int, min_score: float) -> tuple[float, int | None, int | None, str | None]:
+        """Tenta casar exatamente a partir de `pos` usando janela justa ao verso conhecido."""
+        best_sc = 0.0
+        best_we: int | None = None
+        best_line: str | None = None
+        if pos >= limit_e:
+            return 0.0, None, None, None
+        remaining = limit_e - pos
+        for cand_line, cand_tok in unique_candidates:
+            n_tok = len(cand_tok)
+            if n_tok > remaining + 1:
+                continue
+            min_win = max(2, n_tok - 1)
+            max_win = min(remaining, n_tok + 1)
+            for win_len in range(min_win, max_win + 1):
+                we = pos + win_len
+                if we > limit_e:
+                    break
+                sc = _score_line_against_window(cand_tok, asr_words[pos:we])
+                if sc > best_sc:
+                    best_sc = sc
+                    best_we = we
+                    best_line = cand_line
+        if best_sc >= min_score and best_we is not None:
+            return best_sc, pos, best_we, best_line
+        return 0.0, None, None, None
 
     unmatched_phrases: list[dict[str, Any]] = []
     w_idx = 0
@@ -370,47 +434,29 @@ def reconcile_lyrics_with_asr(
                 w_idx += 1
             run_e = w_idx
 
-            # Quebra execuções longas em sub-blocos do tamanho de versos (por pausa >= 550ms, >= 9 palavras ou >= 5.5s)
-            chunk_s = run_s
-            for k in range(run_s + 1, run_e + 1):
-                should_split = k == run_e
-                if not should_split:
-                    gap_ms = int(asr_words[k]["startMs"]) - int(asr_words[k - 1]["endMs"])
-                    chunk_span = int(asr_words[k]["endMs"]) - int(asr_words[chunk_s]["startMs"])
-                    if gap_ms >= 550 or (k - chunk_s) >= 9 or chunk_span >= 5_500:
-                        should_split = True
-
-                if not should_split:
+            cursor = run_s
+            while cursor < run_e:
+                sc, ws, we, sug_line = match_known_at_cursor(cursor, run_e, min_score=0.60)
+                if ws is not None and we is not None and sug_line is not None and sc >= 0.60:
+                    emit_phrase(ws, we, forced_suggestion=sug_line)
+                    cursor = we
                     continue
 
-                c_len = k - chunk_s
-                p_start = int(asr_words[chunk_s]["startMs"])
-                p_end = min(duration_ms, int(asr_words[k - 1]["endMs"]))
-                c_dur = p_end - p_start
+                # Sem verso conhecido exato em `cursor`: avança até pausa, tamanho de verso ou início de verso conhecido
+                cut = run_e
+                for k in range(cursor + 1, run_e):
+                    gap_ms = int(asr_words[k]["startMs"]) - int(asr_words[k - 1]["endMs"])
+                    chunk_span = int(asr_words[k]["endMs"]) - int(asr_words[cursor]["startMs"])
+                    if gap_ms >= 550 or (k - cursor) >= 9 or chunk_span >= 5_500:
+                        cut = k
+                        break
+                    ah_sc, ah_ws, _, _ = match_known_at_cursor(k, run_e, min_score=0.65)
+                    if ah_ws == k and ah_sc >= 0.65:
+                        cut = k
+                        break
 
-                if (c_len >= 2 and c_dur >= 900) or (c_len >= 3 and c_dur >= 600):
-                    heard_text = " ".join(
-                        asr_words[m]["text"] for m in range(chunk_s, k)
-                    ).strip()
-                    suggested_line: str | None = None
-                    best_sug_score = 0.0
-                    heard_norm = tokenize_pt(heard_text)
-                    if len(heard_norm) >= 2:
-                        for cand_line, cand_tok in zip(clean_lines, tokenized_lines):
-                            s = _score_line_against_window(cand_tok, asr_words[chunk_s:k])
-                            if s > best_sug_score:
-                                best_sug_score = s
-                                suggested_line = cand_line
-                    phrase_entry: dict[str, Any] = {
-                        "startMs": p_start,
-                        "endMs": p_end,
-                        "heardText": heard_text,
-                    }
-                    if suggested_line and best_sug_score >= 0.58:
-                        phrase_entry["suggestedLine"] = suggested_line
-                    unmatched_phrases.append(phrase_entry)
-
-                chunk_s = k
+                emit_phrase(cursor, cut)
+                cursor = cut
         else:
             w_idx += 1
 

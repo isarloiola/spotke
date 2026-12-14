@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { lyricsDocumentSchema } from '@spotke/shared';
 import {
   formatTimecode,
+  insertMultipleVerses,
   insertVerseAfter,
+  insertVerseAtTime,
   parseTimecode,
   recomputeInstrumentalBreaks,
   removeVerseAt,
@@ -152,6 +154,68 @@ describe('lyrics-editor-utils e local-media-storage', () => {
     const diffCountEdit = updateVerseTiming(sameCountEdit, 0, { text: 'Chuva forte é Você agora' });
     expect(diffCountEdit.lines[0]?.words).toHaveLength(5);
     expect(diffCountEdit.lines[1]?.words).toEqual(initial.lines[1]?.words);
+  });
+
+  it('insere versos em timestamp exato e por lote preservando tempos dos versos originais', () => {
+    const initial = lyricsDocumentSchema.parse({
+      schemaVersion: 1,
+      trackId: '11111111-1111-4111-8111-111111111101',
+      language: 'pt-BR',
+      durationMs: 180_000,
+      instrumentalBreaks: [],
+      lines: [
+        {
+          index: 0,
+          section: 'verso-1',
+          startMs: 136_000,
+          endMs: 138_600,
+          text: 'É tudo sobre Você',
+          words: [
+            { text: 'É', t0: 136_000, t1: 136_200 },
+            { text: 'tudo', t0: 136_250, t1: 136_900 },
+            { text: 'sobre', t0: 137_000, t1: 137_700 },
+            { text: 'Você', t0: 137_800, t1: 138_600 },
+          ],
+        },
+        {
+          index: 1,
+          section: 'verso-2',
+          startMs: 167_200,
+          endMs: 170_100,
+          text: 'Me tira o medo',
+          words: [
+            { text: 'Me', t0: 167_200, t1: 167_600 },
+            { text: 'tira', t0: 167_700, t1: 168_400 },
+            { text: 'o', t0: 168_500, t1: 168_700 },
+            { text: 'medo', t0: 168_800, t1: 170_100 },
+          ],
+        },
+      ],
+    });
+
+    const afterSingle = insertVerseAtTime(initial, 141_000, 144_200, 'E eu também vou subir');
+    expect(afterSingle.insertedIndex).toBe(1);
+    expect(afterSingle.doc.lines).toHaveLength(3);
+    expect(afterSingle.doc.lines[1]?.startMs).toBe(141_000);
+    expect(afterSingle.doc.lines[1]?.endMs).toBe(144_200);
+    // Versos originais #0 e #2 mantêm timestamps Whisper idênticos
+    expect(afterSingle.doc.lines[0]?.words).toEqual(initial.lines[0]?.words);
+    expect(afterSingle.doc.lines[2]?.words).toEqual(initial.lines[1]?.words);
+
+    const afterAfterOpt = insertVerseAfter(afterSingle.doc, 1, {
+      startMs: 145_000,
+      text: 'Mais perto do monte',
+    });
+    expect(afterAfterOpt.lines[2]?.startMs).toBe(145_000);
+    expect(afterAfterOpt.lines[2]?.text).toBe('Mais perto do monte');
+
+    const batch = insertMultipleVerses(initial, [
+      { startMs: 141_000, endMs: 143_900, text: 'E eu também vou subir' },
+      { startMs: 144_200, endMs: 149_100, text: 'Mais perto do monte' },
+    ]);
+    expect(batch.lines).toHaveLength(4);
+    expect(batch.lines[0]?.words).toEqual(initial.lines[0]?.words);
+    expect(batch.lines[3]?.words).toEqual(initial.lines[1]?.words);
   });
 
   it('sanitiza object keys e bloqueia path traversal', () => {

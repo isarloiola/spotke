@@ -139,6 +139,7 @@ export function ComposerPortalClient() {
 
   // Estado do Estúdio de Sincronização
   const [draftLyrics, setDraftLyrics] = useState<LyricsDocument | null>(null);
+  const [hasUnsavedLyrics, setHasUnsavedLyrics] = useState(false);
   const [savingLyrics, setSavingLyrics] = useState(false);
 
   // Estado de splits & contrato digital
@@ -175,6 +176,7 @@ export function ComposerPortalClient() {
   useEffect(() => {
     if (selectedTrack) {
       setDraftLyrics(selectedTrack.lyrics);
+      setHasUnsavedLyrics(false);
     }
   }, [selectedTrack]);
 
@@ -212,6 +214,7 @@ export function ComposerPortalClient() {
           await loadTracks();
           setSelectedId(updated.id);
           setDraftLyrics(updated.lyrics);
+          setHasUnsavedLyrics(false);
           setActiveTab('review');
           const isAiAligned =
             updated.alignmentMethod === 'whisper-verified-align' ||
@@ -383,6 +386,7 @@ export function ComposerPortalClient() {
         return;
       }
       await loadTracks();
+      setHasUnsavedLyrics(false);
       setFeedback({ type: 'ok', text: 'Sincronização da letra salva com sucesso!' });
     } finally {
       setSavingLyrics(false);
@@ -951,10 +955,14 @@ export function ComposerPortalClient() {
                   alignmentMethod={selectedTrack.alignmentMethod}
                   syncReport={selectedTrack.syncReport}
                   lyrics={draftLyrics}
-                  onChange={setDraftLyrics}
+                  onChange={(next) => {
+                    setDraftLyrics(next);
+                    setHasUnsavedLyrics(true);
+                  }}
                   onSave={handleSaveLyrics}
                   onRealignAi={() => handleRealignTrack(selectedTrack.id)}
                   realigning={processingTrackId === selectedTrack.id}
+                  hasUnsavedChanges={hasUnsavedLyrics}
                   onNextStep={() => setActiveTab('publish')}
                   saving={savingLyrics}
                 />

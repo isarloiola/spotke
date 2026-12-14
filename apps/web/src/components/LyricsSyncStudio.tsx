@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { LyricsDocument, LyricLine } from '@spotke/shared';
+import type { LyricsDocument } from '@spotke/shared';
 import { KaraokeLyricsView } from '@spotke/ui';
 import type {
   TrackSyncReport,
@@ -9,10 +9,10 @@ import type {
 } from '@/lib/local-gpu-runner';
 import {
   formatTimecode,
+  insertMultipleVerses,
   insertVerseAfter,
+  insertVerseAtTime,
   parseTimecode,
-  recomputeInstrumentalBreaks,
-  redistributeLineWords,
   removeVerseAt,
   stampVerseEnd,
   stampVerseStart,
@@ -36,6 +36,7 @@ export interface LyricsSyncStudioProps {
   onNextStep: () => void;
   onRealignAi?: () => Promise<void> | void;
   realigning?: boolean;
+  hasUnsavedChanges?: boolean;
   saving?: boolean;
 }
 
@@ -58,6 +59,7 @@ export function LyricsSyncStudio({
   onNextStep,
   onRealignAi,
   realigning = false,
+  hasUnsavedChanges = false,
   saving = false,
 }: LyricsSyncStudioProps) {
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -86,6 +88,8 @@ export function LyricsSyncStudio({
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const dragModeRef = useRef<'start' | 'end' | null>(null);
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const inputRefs = useRef<Map<number, HTMLInputElement>>(new Map());
+  const pendingFocusIdxRef = useRef<number | null>(null);
 
   const lyricsRef = useRef(lyrics);
   lyricsRef.current = lyrics;
@@ -144,6 +148,26 @@ export function LyricsSyncStudio({
     setDismissedPhraseKeys([]);
     setPhraseDrafts({});
   }, [trackId, syncReport]);
+
+  useEffect(() => {
+    const targetIdx = pendingFocusIdxRef.current;
+    if (targetIdx === null) return;
+    const rowEl = rowRefs.current.get(targetIdx);
+    const inputEl = inputRefs.current.get(targetIdx);
+    if (inputEl) {
+      pendingFocusIdxRef.current = null;
+      rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      inputEl.focus();
+      inputEl.select();
+    }
+  }, [lyrics.lines.length, selectedIdx]);
+
+  const currentLineAtPlayhead = useMemo(
+    () =>
+      lyrics.lines.find((l) => currentTimeMs >= l.startMs && currentTimeMs <= l.endMs) ??
+      null,
+    [lyrics.lines, currentTimeMs],
+  );
 
   const pendingAudioPhrases = useMemo(() => {
     const raw = syncReport?.unmatchedAudioPhrases ?? [];
@@ -550,30 +574,15 @@ export function LyricsSyncStudio({
                       onClick={() => {
                         const finalText = draftValue.trim();
                         if (!finalText) return;
-                        const startMs = clamp(phrase.startMs, 0, Math.max(0, durationMs - 200));
-                        const endMs = clamp(phrase.endMs, startMs + 200, durationMs);
-                        const newLine: LyricLine = {
-                          index: lyrics.lines.length,
-                          section: finalText.toLowerCase().includes('refr')
-                            ? 'refrao'
-                            : 'verso-1',
-                          startMs,
-                          endMs,
-                          text: finalText,
-                          words: redistributeLineWords(finalText, startMs, endMs),
-                        };
-                        const nextLines: LyricLine[] = [...lyrics.lines, newLine]
-                          .sort((a, b) => a.startMs - b.startMs)
-                          .map((l, idx) => ({ ...l, index: idx }));
-                        const insertedIdx = nextLines.indexOf(newLine);
-                        onChange({
-                          ...lyrics,
-                          lines: nextLines,
-                          instrumentalBreaks: recomputeInstrumentalBreaks(nextLines, durationMs),
-                        });
-                        if (insertedIdx >= 0) {
-                          setSelectedIdx(insertedIdx);
-                        }
+                        const { doc: nextDoc, insertedIndex } = insertVerseAtTime(
+                          lyrics,
+                          phrase.startMs,
+                          phrase.endMs,
+                          finalText,
+                        );
+                        pendingFocusIdxRef.current = insertedIndex;
+                        onChange(nextDoc);
+                        setSelectedIdx(insertedIndex);
                         setDismissedPhraseKeys((prev) => [...prev, key]);
                         if (pendingAudioPhrases.length <= 1) {
                           setShowMissingPhrases(false);
@@ -775,8 +784,63 @@ export function LyricsSyncStudio({
         </div>
       </div>
 
-      {/* Lista de versos editável (Início, Fim e Texto) */}
-      <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
+      {/* Lista de versos editável com barra fixa de tempo ao vivo + cards de lacuna */}
+      <div className="max-h-[560px] space-y-2 overflow-y-auto pr-1">
+        <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-700 bg-zinc-900/95 px-3 py-2 text-xs shadow-lg backdrop-blur">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void togglePlay()}
+              className="cursor-pointer rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-black text-zinc-950 hover:bg-amber-400"
+            >
+              {playing ? '⏸ Pausar' : '▶ Ouvir'}
+            </button>
+            <button
+              type="button"
+              onClick={() => seekToMs(currentTimeMs - 3_000)}
+              className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 font-semibold text-zinc-200 hover:bg-zinc-800"
+            >
+              -3s
+            </button>
+            <button
+              type="button"
+              onClick={() => seekToMs(currentTimeMs + 3_000)}
+              className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 font-semibold text-zinc-200 hover:bg-zinc-800"
+            >
+              +3s
+            </button>
+            <span className="ml-1 rounded-lg border border-amber-500/40 bg-zinc-950 px-2.5 py-1 font-mono text-sm font-black text-amber-300">
+              {formatTimecode(currentTimeMs)}{' '}
+              <span className="text-xs font-normal text-zinc-500">
+                / {formatTimecode(durationMs)}
+              </span>
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="max-w-[230px] truncate text-[11px] text-zinc-300">
+              {currentLineAtPlayhead
+                ? `Tocando #${currentLineAtPlayhead.index + 1}: ${currentLineAtPlayhead.text}`
+                : 'Sem verso neste segundo'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const { doc: nextDoc, insertedIndex } = insertVerseAtTime(
+                  lyrics,
+                  currentTimeMs,
+                );
+                pendingFocusIdxRef.current = insertedIndex;
+                onChange(nextDoc);
+                setSelectedIdx(insertedIndex);
+              }}
+              className="cursor-pointer rounded-lg bg-sky-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 hover:bg-sky-400"
+            >
+              + Verso em {formatTimecode(currentTimeMs)}
+            </button>
+          </div>
+        </div>
+
         {lyrics.lines.map((line, idx) => {
           const lineStatus = syncReport?.lineStatuses.find((s) => s.lineIndex === idx);
           if (onlyWarnings && lineStatus?.status !== 'warning') {
@@ -788,84 +852,102 @@ export function LyricsSyncStudio({
           const startFieldKey = `${idx}:start`;
           const endFieldKey = `${idx}:end`;
 
+          const nextLine = idx + 1 < lyrics.lines.length ? lyrics.lines[idx + 1] : undefined;
+          const gapMs = nextLine ? nextLine.startMs - line.endMs : 0;
+          const gapPhrases =
+            !onlyWarnings && nextLine && gapMs >= 4_000
+              ? pendingAudioPhrases.filter(
+                  ({ phrase }) =>
+                    phrase.startMs >= line.endMs - 600 &&
+                    phrase.endMs <= nextLine.startMs + 600,
+                )
+              : [];
+
           return (
-            <div
-              key={`${idx}-${line.index}`}
-              ref={(node) => {
-                if (node) rowRefs.current.set(idx, node);
-                else rowRefs.current.delete(idx);
-              }}
-              onClick={() => setSelectedIdx(idx)}
-              className={`space-y-2 rounded-xl border p-3 text-xs transition ${
-                isSelected
-                  ? 'border-amber-500 bg-amber-500/10'
-                  : isCurrent
-                    ? 'border-emerald-500/50 bg-emerald-500/10'
-                    : 'border-zinc-800 bg-zinc-950'
-              }`}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedIdx(idx);
-                    void playFromMs(Math.max(0, line.startMs - 400));
-                  }}
-                  title="Tocar a partir deste verso"
-                  className="cursor-pointer rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-black text-zinc-950 hover:bg-amber-400"
-                >
-                  ▶ #{idx + 1}
-                </button>
-
-                {lineStatus && (
-                  <span
-                    title={lineStatus.reason ?? `Confiança ${lineStatus.confidence}%`}
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                      lineStatus.status === 'verified'
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : lineStatus.status === 'repaired'
-                          ? 'bg-sky-500/15 text-sky-300'
-                          : 'bg-amber-500/20 text-amber-300'
-                    }`}
+            <div key={`${idx}-${line.index}`} className="space-y-2">
+              <div
+                ref={(node) => {
+                  if (node) rowRefs.current.set(idx, node);
+                  else rowRefs.current.delete(idx);
+                }}
+                onClick={() => setSelectedIdx(idx)}
+                className={`space-y-2 rounded-xl border p-3 text-xs transition ${
+                  isSelected
+                    ? 'border-amber-500 bg-amber-500/10'
+                    : isCurrent
+                      ? 'border-emerald-500/50 bg-emerald-500/10'
+                      : 'border-zinc-800 bg-zinc-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedIdx(idx);
+                      void playFromMs(Math.max(0, line.startMs - 400));
+                    }}
+                    title="Tocar a partir deste verso"
+                    className="cursor-pointer rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-black text-zinc-950 hover:bg-amber-400"
                   >
-                    {lineStatus.status === 'verified'
-                      ? 'OK'
-                      : lineStatus.status === 'repaired'
-                        ? 'Auto-corrigido'
-                        : 'Revisar'}
-                  </span>
-                )}
+                    ▶ #{idx + 1}
+                  </button>
 
-                <input
-                  type="text"
-                  value={line.text}
-                  onChange={(e) =>
-                    onChange(updateVerseTiming(lyrics, idx, { text: e.target.value }))
-                  }
-                  className="min-w-[180px] flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-white"
-                />
+                  {lineStatus && (
+                    <span
+                      title={lineStatus.reason ?? `Confiança ${lineStatus.confidence}%`}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                        lineStatus.status === 'verified'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : lineStatus.status === 'repaired'
+                            ? 'bg-sky-500/15 text-sky-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {lineStatus.status === 'verified'
+                        ? 'OK'
+                        : lineStatus.status === 'repaired'
+                          ? 'Auto-corrigido'
+                          : 'Revisar'}
+                    </span>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowWordsForIdx((cur) => (cur === idx ? null : idx));
-                  }}
-                  className="cursor-pointer rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
-                >
-                  Palavras
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onChange(insertVerseAfter(lyrics, idx));
-                  }}
-                  className="cursor-pointer rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
-                >
-                  + Verso
-                </button>
+                  <input
+                    ref={(node) => {
+                      if (node) inputRefs.current.set(idx, node);
+                      else inputRefs.current.delete(idx);
+                    }}
+                    type="text"
+                    value={line.text}
+                    onChange={(e) =>
+                      onChange(updateVerseTiming(lyrics, idx, { text: e.target.value }))
+                    }
+                    className="min-w-[180px] flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-white"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowWordsForIdx((cur) => (cur === idx ? null : idx));
+                    }}
+                    className="cursor-pointer rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                  >
+                    Palavras
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const nextDoc = insertVerseAfter(lyrics, idx, { startMs: currentTimeMs });
+                      pendingFocusIdxRef.current = idx + 1;
+                      onChange(nextDoc);
+                      setSelectedIdx(idx + 1);
+                    }}
+                    className="cursor-pointer rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                  >
+                    + Verso
+                  </button>
                 <button
                   type="button"
                   disabled={lyrics.lines.length <= 1}
@@ -1025,6 +1107,137 @@ export function LyricsSyncStudio({
                 </div>
               )}
             </div>
+
+            {/* Card inline de lacuna entre versos (com trechos cantados detectados ali) */}
+            {!onlyWarnings && nextLine && gapMs >= 4_000 && (
+              <div className="space-y-2 rounded-xl border border-dashed border-amber-500/40 bg-amber-500/5 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-amber-300">
+                    Lacuna de {(gapMs / 1000).toFixed(1)}s ({formatTimecode(line.endMs)} →{' '}
+                    {formatTimecode(nextLine.startMs)})
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void playFromMs(line.endMs)}
+                      className="cursor-pointer rounded border border-amber-500/40 bg-zinc-950 px-2 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20"
+                    >
+                      ▶ Ouvir lacuna
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const insideGap =
+                          currentTimeMs >= line.endMs + 20 &&
+                          currentTimeMs <= nextLine.startMs - 250;
+                        const insertAt = insideGap ? currentTimeMs : line.endMs + 30;
+                        const { doc: nextDoc, insertedIndex } = insertVerseAtTime(
+                          lyrics,
+                          insertAt,
+                        );
+                        pendingFocusIdxRef.current = insertedIndex;
+                        onChange(nextDoc);
+                        setSelectedIdx(insertedIndex);
+                      }}
+                      className="cursor-pointer rounded bg-sky-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-sky-400"
+                    >
+                      + Novo verso aqui
+                    </button>
+                    {gapPhrases.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const itemsToInsert = gapPhrases.map(({ phrase, key }) => ({
+                            startMs: phrase.startMs,
+                            endMs: phrase.endMs,
+                            text:
+                              (
+                                phraseDrafts[key] ??
+                                phrase.suggestedLine ??
+                                phrase.heardText
+                              ).trim() || phrase.heardText,
+                          }));
+                          const nextDoc = insertMultipleVerses(lyrics, itemsToInsert);
+                          onChange(nextDoc);
+                          setDismissedPhraseKeys((prev) => [
+                            ...prev,
+                            ...gapPhrases.map((g) => g.key),
+                          ]);
+                        }}
+                        className="cursor-pointer rounded bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400"
+                      >
+                        + Inserir todos ({gapPhrases.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {gapPhrases.length > 0 && (
+                  <div className="space-y-1.5">
+                    {gapPhrases.map(({ phrase, key }) => {
+                      const draftValue =
+                        phraseDrafts[key] ?? phrase.suggestedLine ?? phrase.heardText;
+                      return (
+                        <div
+                          key={key}
+                          className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/20 bg-zinc-950/80 px-2.5 py-1.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void playFromMs(phrase.startMs)}
+                            className="shrink-0 cursor-pointer font-mono text-[11px] font-bold text-amber-300 underline"
+                          >
+                            ▶ {formatTimecode(phrase.startMs)}–{formatTimecode(phrase.endMs)}
+                          </button>
+                          <input
+                            type="text"
+                            value={draftValue}
+                            onChange={(e) =>
+                              setPhraseDrafts((prev) => ({
+                                ...prev,
+                                [key]: e.target.value,
+                              }))
+                            }
+                            className="min-w-[180px] flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={!draftValue.trim()}
+                            onClick={() => {
+                              const finalText = draftValue.trim();
+                              if (!finalText) return;
+                              const { doc: nextDoc, insertedIndex } = insertVerseAtTime(
+                                lyrics,
+                                phrase.startMs,
+                                phrase.endMs,
+                                finalText,
+                              );
+                              pendingFocusIdxRef.current = insertedIndex;
+                              onChange(nextDoc);
+                              setSelectedIdx(insertedIndex);
+                              setDismissedPhraseKeys((prev) => [...prev, key]);
+                            }}
+                            className="shrink-0 cursor-pointer rounded bg-amber-500 px-2 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400 disabled:opacity-40"
+                          >
+                            + Inserir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDismissedPhraseKeys((prev) => [...prev, key])
+                            }
+                            className="shrink-0 cursor-pointer rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
+                          >
+                            Ignorar
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           );
         })}
       </div>
@@ -1035,9 +1248,17 @@ export function LyricsSyncStudio({
           type="button"
           disabled={saving}
           onClick={() => void onSave()}
-          className="cursor-pointer rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+          className={`cursor-pointer rounded-xl px-5 py-2.5 text-xs font-extrabold transition disabled:opacity-50 ${
+            hasUnsavedChanges
+              ? 'bg-amber-400 text-zinc-950 ring-2 ring-amber-300/60 hover:bg-amber-300'
+              : 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
+          }`}
         >
-          {saving ? 'Salvando...' : 'Salvar Sincronização'}
+          {saving
+            ? 'Salvando...'
+            : hasUnsavedChanges
+              ? 'Salvar Sincronização (alterações não salvas)'
+              : 'Salvar Sincronização'}
         </button>
         <button
           type="button"

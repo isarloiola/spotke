@@ -347,6 +347,55 @@ class Local1050TiWorkerTests(unittest.TestCase):
         self.assertEqual(rec["unmatchedAudioPhrases"][1]["heardText"], "mais uma frase cantada aqui")
         self.assertEqual(rec["unmatchedAudioPhrases"][2]["heardText"], "outra frase fora do papel")
 
+    def test_reconcile_snaps_continuous_repeated_stanza_to_known_verses(self) -> None:
+        # Primeira estrofe tem "Mais perto do monte" e "Mais perto da face"; depois vem "É tudo sobre Você";
+        # no meio o áudio repete "E eu também vou subir Mais perto do monte Mais perto da face" (omitido da letra) antes de "Me tira o medo".
+        raw_lines = [
+            "Mais perto do monte",
+            "Mais perto da face",
+            "É tudo sobre Você",
+            "Me tira o medo",
+        ]
+        asr_words = [
+            {"text": "Mais", "norm": "mais", "startMs": 73_000, "endMs": 73_500, "prob": 0.9},
+            {"text": "perto", "norm": "perto", "startMs": 73_520, "endMs": 74_200, "prob": 0.9},
+            {"text": "do", "norm": "do", "startMs": 74_220, "endMs": 74_600, "prob": 0.9},
+            {"text": "monte", "norm": "monte", "startMs": 74_620, "endMs": 76_100, "prob": 0.9},
+            {"text": "Mais", "norm": "mais", "startMs": 76_900, "endMs": 77_300, "prob": 0.9},
+            {"text": "perto", "norm": "perto", "startMs": 77_320, "endMs": 78_000, "prob": 0.9},
+            {"text": "da", "norm": "da", "startMs": 78_020, "endMs": 78_400, "prob": 0.9},
+            {"text": "face", "norm": "face", "startMs": 78_420, "endMs": 79_600, "prob": 0.9},
+            {"text": "É", "norm": "e", "startMs": 136_000, "endMs": 136_300, "prob": 0.9},
+            {"text": "tudo", "norm": "tudo", "startMs": 136_320, "endMs": 136_900, "prob": 0.9},
+            {"text": "sobre", "norm": "sobre", "startMs": 136_920, "endMs": 137_700, "prob": 0.9},
+            {"text": "você", "norm": "voce", "startMs": 137_720, "endMs": 138_600, "prob": 0.9},
+            # Repetição sem pausa omitida da letra colada:
+            {"text": "E", "norm": "e", "startMs": 138_660, "endMs": 138_800, "prob": 0.9},
+            {"text": "eu", "norm": "eu", "startMs": 138_820, "endMs": 139_100, "prob": 0.9},
+            {"text": "também", "norm": "tambem", "startMs": 139_120, "endMs": 139_700, "prob": 0.9},
+            {"text": "vou", "norm": "vou", "startMs": 139_720, "endMs": 140_100, "prob": 0.9},
+            {"text": "subir", "norm": "subir", "startMs": 140_120, "endMs": 140_800, "prob": 0.9},
+            {"text": "Mais", "norm": "mais", "startMs": 140_910, "endMs": 141_500, "prob": 0.9},
+            {"text": "perto", "norm": "perto", "startMs": 141_520, "endMs": 142_200, "prob": 0.9},
+            {"text": "do", "norm": "do", "startMs": 142_220, "endMs": 142_600, "prob": 0.9},
+            {"text": "monte", "norm": "monte", "startMs": 142_620, "endMs": 143_900, "prob": 0.9},
+            {"text": "Mais", "norm": "mais", "startMs": 143_920, "endMs": 144_500, "prob": 0.9},
+            {"text": "perto", "norm": "perto", "startMs": 144_520, "endMs": 145_200, "prob": 0.9},
+            {"text": "da", "norm": "da", "startMs": 145_220, "endMs": 145_600, "prob": 0.9},
+            {"text": "face", "norm": "face", "startMs": 145_620, "endMs": 149_140, "prob": 0.9},
+            # Retoma letra alinhada:
+            {"text": "Me", "norm": "me", "startMs": 167_200, "endMs": 167_600, "prob": 0.9},
+            {"text": "tira", "norm": "tira", "startMs": 167_620, "endMs": 168_400, "prob": 0.9},
+            {"text": "o", "norm": "o", "startMs": 168_420, "endMs": 168_700, "prob": 0.9},
+            {"text": "medo", "norm": "medo", "startMs": 168_720, "endMs": 170_100, "prob": 0.9},
+        ]
+        rec = reconcile_lyrics_with_asr(raw_lines, asr_words, 200_000)
+        phrases = rec["unmatchedAudioPhrases"]
+        self.assertGreaterEqual(len(phrases), 3)
+        suggestions = [p.get("suggestedLine") for p in phrases]
+        self.assertIn("Mais perto do monte", suggestions)
+        self.assertIn("Mais perto da face", suggestions)
+
 
 if __name__ == "__main__":
     unittest.main()
