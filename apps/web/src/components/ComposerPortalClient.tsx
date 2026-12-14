@@ -1,10 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BPS_SCALE, type LyricsDocument } from '@spotke/shared';
 import type { TrackSyncReport } from '@/lib/local-gpu-runner';
 import { formatTimecode } from '@/lib/lyrics-editor-utils';
+import { ArtistPicker, type ArtistSuggestion } from './ArtistPicker';
 import { LyricsSyncStudio } from './LyricsSyncStudio';
 
 interface TrackJobView {
@@ -36,6 +37,12 @@ interface ComposerTrackView {
   artistDisplay: string;
   composerHandle: string;
   genre: string;
+  isOriginal?: boolean;
+  socialLinks?: {
+    instagram?: string;
+    spotify?: string;
+    tiktok?: string;
+  };
   musicalKey?: string;
   detectedMusicalKey?: string | null;
   detectedBpm?: number | null;
@@ -127,6 +134,7 @@ export function ComposerPortalClient() {
   const [artistDisplay, setArtistDisplay] = useState('João da Viola');
   const [composerHandle, setComposerHandle] = useState('@joaodaviola');
   const [genre, setGenre] = useState('Sertanejo / Modão');
+  const [uploadIsOriginal, setUploadIsOriginal] = useState(true);
   const [rawLyricsText, setRawLyricsText] = useState('');
   const [hasSeparateInstrumental, setHasSeparateInstrumental] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -137,10 +145,20 @@ export function ComposerPortalClient() {
   const [uploading, setUploading] = useState(false);
   const [processingTrackId, setProcessingTrackId] = useState<string | null>(null);
 
-  // Estado do Estúdio de Sincronização
+  // Estado do Estúdio de Sincronização e Edição de Metadados
   const [draftLyrics, setDraftLyrics] = useState<LyricsDocument | null>(null);
   const [hasUnsavedLyrics, setHasUnsavedLyrics] = useState(false);
   const [savingLyrics, setSavingLyrics] = useState(false);
+  const [showMetadataEditor, setShowMetadataEditor] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [editHandle, setEditHandle] = useState('');
+  const [editGenre, setEditGenre] = useState('');
+  const [editIsOriginal, setEditIsOriginal] = useState(true);
+  const [editSpotifyUrl, setEditSpotifyUrl] = useState('');
+  const [editTiktokUrl, setEditTiktokUrl] = useState('');
+  const [savingMetadata, setSavingMetadata] = useState(false);
+  const prevSelectedTrackIdRef = useRef<string | null>(null);
 
   // Estado de splits & contrato digital
   const [splits, setSplits] = useState<SplitRow[]>([
@@ -174,11 +192,31 @@ export function ComposerPortalClient() {
   );
 
   useEffect(() => {
-    if (selectedTrack) {
-      setDraftLyrics(selectedTrack.lyrics);
-      setHasUnsavedLyrics(false);
+    if (!selectedTrack) {
+      prevSelectedTrackIdRef.current = null;
+      return;
     }
-  }, [selectedTrack]);
+
+    const trackChanged = prevSelectedTrackIdRef.current !== selectedTrack.id;
+    prevSelectedTrackIdRef.current = selectedTrack.id;
+
+    if (trackChanged || !hasUnsavedLyrics) {
+      setDraftLyrics(selectedTrack.lyrics);
+      if (trackChanged) {
+        setHasUnsavedLyrics(false);
+      }
+    }
+
+    if (trackChanged || !showMetadataEditor) {
+      setEditTitle(selectedTrack.title);
+      setEditArtist(selectedTrack.artistDisplay);
+      setEditHandle(selectedTrack.composerHandle ?? '');
+      setEditGenre(selectedTrack.genre);
+      setEditIsOriginal(selectedTrack.isOriginal ?? true);
+      setEditSpotifyUrl(selectedTrack.socialLinks?.spotify ?? '');
+      setEditTiktokUrl(selectedTrack.socialLinks?.tiktok ?? '');
+    }
+  }, [selectedTrack, hasUnsavedLyrics, showMetadataEditor]);
 
   // Gerencia URL temporária para pré-escuta local na tela de Upload
   useEffect(() => {
@@ -278,7 +316,7 @@ export function ComposerPortalClient() {
           artistDisplay,
           composerHandle,
           genre,
-          isOriginal: true,
+          isOriginal: uploadIsOriginal,
           rawLyricsText,
           uploadFilename: filename,
           uploadContentType: contentType,
@@ -390,6 +428,50 @@ export function ComposerPortalClient() {
       setFeedback({ type: 'ok', text: 'Sincronização da letra salva com sucesso!' });
     } finally {
       setSavingLyrics(false);
+    }
+  };
+
+  const handleSaveMetadata = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTrack) return;
+    setFeedback(null);
+    setSavingMetadata(true);
+    try {
+      const res = await fetch(`/api/v1/tracks/${encodeURIComponent(selectedTrack.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: editTitle.trim(),
+          artistDisplay: editArtist.trim(),
+          composerHandle: editHandle.trim(),
+          genre: editGenre.trim(),
+          isOriginal: editIsOriginal,
+          spotifyUrl: editSpotifyUrl.trim() || null,
+          tiktokUrl: editTiktokUrl.trim() || null,
+        }),
+      });
+      const data = (await res.json()) as {
+        track?: ComposerTrackView;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.track) {
+        setFeedback({
+          type: 'err',
+          text: data.error?.message ?? 'Erro ao atualizar dados da música.',
+        });
+        return;
+      }
+
+      setTracks((prev) => prev.map((t) => (t.id === data.track!.id ? data.track! : t)));
+      setShowMetadataEditor(false);
+      setFeedback({
+        type: 'ok',
+        text: `Dados atualizados! "${data.track.title}" — ${data.track.artistDisplay} (${data.track.composerHandle || 'sem @'}) salvo sem perder sua sincronização.`,
+      });
+    } catch {
+      setFeedback({ type: 'err', text: 'Falha de comunicação ao salvar dados da música.' });
+    } finally {
+      setSavingMetadata(false);
     }
   };
 
@@ -710,35 +792,162 @@ export function ComposerPortalClient() {
 
         {/* Área principal */}
         <section className="space-y-5 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6 lg:col-span-8">
-          <div className="flex gap-2 border-b border-zinc-800 pb-4">
-            <button
-              type="button"
-              onClick={() => setActiveTab('upload')}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${
-                activeTab === 'upload' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
-              }`}
-            >
-              1. Upload &amp; IA
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('review')}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${
-                activeTab === 'review' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
-              }`}
-            >
-              2. Estúdio de Sincronização
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('publish')}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${
-                activeTab === 'publish' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
-              }`}
-            >
-              3. Splits &amp; Contrato Digital
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-4">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('upload')}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${
+                  activeTab === 'upload' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
+                }`}
+              >
+                1. Upload &amp; IA
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('review')}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${
+                  activeTab === 'review' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
+                }`}
+              >
+                2. Estúdio de Sincronização
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('publish')}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${
+                  activeTab === 'publish' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
+                }`}
+              >
+                3. Splits &amp; Contrato Digital
+              </button>
+            </div>
+
+            {selectedTrack && activeTab !== 'upload' && (
+              <button
+                type="button"
+                onClick={() => setShowMetadataEditor((v) => !v)}
+                className={`cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                  showMetadataEditor
+                    ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+                    : 'border-zinc-700 bg-zinc-950 text-zinc-200 hover:border-amber-500/60'
+                }`}
+              >
+                {showMetadataEditor ? 'Fechar edição de artista' : 'Editar artista / dados'}
+              </button>
+            )}
           </div>
+
+          {selectedTrack && activeTab !== 'upload' && showMetadataEditor && (
+            <form
+              onSubmit={(e) => void handleSaveMetadata(e)}
+              className="space-y-3 rounded-2xl border border-amber-500/30 bg-zinc-950/90 p-4 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-extrabold text-amber-300 uppercase">
+                  Editar Dados da Música &amp; Artista (sem perder a sincronização)
+                </p>
+                <span className="text-[11px] text-zinc-400">
+                  Salvar aqui também guarda o artista na base do Spotkê.
+                </span>
+              </div>
+
+              <ArtistPicker
+                compact
+                query={editArtist}
+                onSelectArtist={(artist: ArtistSuggestion) => {
+                  setEditArtist(artist.name);
+                  if (artist.instagramHandle) setEditHandle(artist.instagramHandle);
+                  if (artist.spotifyUrl) setEditSpotifyUrl(artist.spotifyUrl);
+                  if (artist.tiktokUrl) setEditTiktokUrl(artist.tiktokUrl);
+                  if (artist.genre) setEditGenre(artist.genre);
+                  setEditIsOriginal(artist.isOriginal);
+                }}
+              />
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-zinc-400">Título da música *</span>
+                  <input
+                    type="text"
+                    required
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-zinc-400">Nome do artista *</span>
+                  <input
+                    type="text"
+                    required
+                    value={editArtist}
+                    onChange={(e) => setEditArtist(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-zinc-400">@Instagram oficial</span>
+                  <input
+                    type="text"
+                    placeholder="@moradaoficial"
+                    value={editHandle}
+                    onChange={(e) => setEditHandle(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-zinc-400">Gênero musical *</span>
+                  <input
+                    type="text"
+                    required
+                    value={editGenre}
+                    onChange={(e) => setEditGenre(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-zinc-400">Link Spotify (opcional)</span>
+                  <input
+                    type="text"
+                    placeholder="https://open.spotify.com/artist/..."
+                    value={editSpotifyUrl}
+                    onChange={(e) => setEditSpotifyUrl(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-zinc-400">Link TikTok (opcional)</span>
+                  <input
+                    type="text"
+                    placeholder="https://tiktok.com/@..."
+                    value={editTiktokUrl}
+                    onChange={(e) => setEditTiktokUrl(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={editIsOriginal}
+                    onChange={(e) => setEditIsOriginal(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Música autoral (desmarque se for artista famoso / acervo externo)
+                </label>
+                <button
+                  type="submit"
+                  disabled={savingMetadata}
+                  className="cursor-pointer rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                >
+                  {savingMetadata ? 'Salvando...' : 'Salvar dados da música'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {activeTab === 'upload' && (
             <div className="space-y-4">
@@ -829,6 +1038,16 @@ export function ComposerPortalClient() {
                   )}
                 </div>
 
+                <ArtistPicker
+                  query={artistDisplay}
+                  onSelectArtist={(artist: ArtistSuggestion) => {
+                    setArtistDisplay(artist.name);
+                    if (artist.instagramHandle) setComposerHandle(artist.instagramHandle);
+                    if (artist.genre) setGenre(artist.genre);
+                    setUploadIsOriginal(artist.isOriginal);
+                  }}
+                />
+
                 <div className="grid gap-3 sm:grid-cols-2">
                   <input
                     type="text"
@@ -862,6 +1081,16 @@ export function ComposerPortalClient() {
                     className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                   />
                 </div>
+
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={uploadIsOriginal}
+                    onChange={(e) => setUploadIsOriginal(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Música autoral do compositor (desmarque se for artista famoso / acervo externo)
+                </label>
 
                 <p className="text-[11px] text-zinc-400">
                   Tom e BPM serão identificados automaticamente a partir do áudio real após o envio.

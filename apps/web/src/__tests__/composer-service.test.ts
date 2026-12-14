@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import {
+  ArtistDirectoryService,
+  normalizeInstagramHandle,
+} from '../lib/artist-directory';
 import { getBarOperationsService } from '../lib/bar-service';
 import {
   buildDigitalContractText,
@@ -196,5 +200,52 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
     await expect(
       composerService.deleteTrack('99999999-9999-4999-8999-999999999999'),
     ).rejects.toThrow(/não encontrada/i);
+  });
+
+  it('atualiza título, artista, @Instagram, Spotify/TikTok e salva na base local sem perder a letra sincronizada', async () => {
+    const composerService = new ComposerPortalService();
+    const { track } = composerService.createTrackDraft('composer-meta-test', {
+      title: 'arquivo_youtube_bruto',
+      artistDisplay: 'João da Viola',
+      genre: 'Sertanejo / Modão',
+      isOriginal: true,
+      rawLyricsText: 'Primeira frase\nSegunda frase',
+      uploadFilename: 'morada.mp3',
+      uploadContentType: 'audio/mpeg',
+      uploadSizeBytes: 3_000_000,
+      hasSeparateInstrumental: false,
+    });
+
+    await composerService.startTrackProcessing(track.id);
+    const syncedBefore = structuredClone(composerService.getTrackById(track.id).lyrics);
+
+    const updated = composerService.updateTrackMetadata(track.id, {
+      title: 'É Tudo Sobre Você',
+      artistDisplay: 'MORADA',
+      composerHandle: 'https://instagram.com/moradaoficial/',
+      genre: 'Gospel / Worship',
+      isOriginal: false,
+      spotifyUrl: 'https://open.spotify.com/artist/6h1m4Q7a6G7n3bQ',
+      tiktokUrl: 'https://tiktok.com/@moradaoficial',
+    });
+
+    expect(updated.title).toBe('É Tudo Sobre Você');
+    expect(updated.artistDisplay).toBe('MORADA');
+    expect(updated.composerHandle).toBe('@moradaoficial');
+    expect(updated.isOriginal).toBe(false);
+    expect(updated.socialLinks).toEqual({
+      instagram: 'https://instagram.com/moradaoficial',
+      spotify: 'https://open.spotify.com/artist/6h1m4Q7a6G7n3bQ',
+      tiktok: 'https://tiktok.com/@moradaoficial',
+    });
+    expect(updated.lyrics).toEqual(syncedBefore);
+
+    const directory = new ArtistDirectoryService({ persistToDisk: false });
+    expect(normalizeInstagramHandle('moradaoficial')).toBe('@moradaoficial');
+    expect(normalizeInstagramHandle('https://instagram.com/moradaoficial/')).toBe('@moradaoficial');
+    const found = directory.searchLocal('morada');
+    expect(found.some((a) => a.name === 'MORADA' && a.instagramHandle === '@moradaoficial')).toBe(
+      true,
+    );
   });
 });

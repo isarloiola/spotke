@@ -13,6 +13,10 @@ import {
   type TrackSplitInput,
   type TrackStatus,
 } from '@spotke/shared';
+import {
+  getArtistDirectoryService,
+  normalizeInstagramHandle,
+} from './artist-directory';
 import { DomainError, getBarOperationsService } from './bar-service';
 import {
   buildSimulatedLyricsDocument,
@@ -65,6 +69,11 @@ export interface ComposerTrackRecord {
   composerHandle: string;
   genre: string;
   isOriginal: boolean;
+  socialLinks?: {
+    instagram?: string;
+    spotify?: string;
+    tiktok?: string;
+  };
   defaultPitchSemitones: number;
   musicalKey: string;
   detectedMusicalKey: string | null;
@@ -119,6 +128,20 @@ export function buildDigitalContractText(params: {
 
 export function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function buildBarTrackSocialLinks(track: ComposerTrackRecord): {
+  instagram?: string;
+  spotify?: string;
+  tiktok?: string;
+} {
+  const igHandle = normalizeInstagramHandle(track.composerHandle);
+  const instagram =
+    track.socialLinks?.instagram?.trim() ||
+    (igHandle ? `https://instagram.com/${igHandle.replace(/^@/, '')}` : undefined);
+  const spotify = track.socialLinks?.spotify?.trim() || undefined;
+  const tiktok = track.socialLinks?.tiktok?.trim() || undefined;
+  return { instagram, spotify, tiktok };
 }
 
 export class ComposerPortalService {
@@ -376,9 +399,7 @@ export class ComposerPortalService {
         vocalsUrl: `/api/v1/tracks/${track.id}/media?stem=vocals`,
         lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
         lyrics: track.lyrics,
-        socialLinks: {
-          instagram: `https://instagram.com/${track.composerHandle.replace(/^@/, '')}`,
-        },
+        socialLinks: buildBarTrackSocialLinks(track),
       });
     }
   }
@@ -731,11 +752,108 @@ export class ComposerPortalService {
           : undefined,
         lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
         lyrics: track.lyrics,
-        socialLinks: {
-          instagram: `https://instagram.com/${track.composerHandle.replace(/^@/, '')}`,
-        },
+        socialLinks: buildBarTrackSocialLinks(track),
       });
     }
+    return track;
+  }
+
+  updateTrackMetadata(
+    trackId: string,
+    patch: {
+      title?: string;
+      artistDisplay?: string;
+      composerHandle?: string;
+      genre?: string;
+      isOriginal?: boolean;
+      spotifyUrl?: string | null;
+      tiktokUrl?: string | null;
+    },
+  ): ComposerTrackRecord {
+    const track = this.getTrackById(trackId);
+    if (track.status === 'blocked_copyright') {
+      throw new DomainError(
+        'Faixa bloqueada por direitos autorais não pode ser editada.',
+        403,
+        'TRACK_BLOCKED_COPYRIGHT',
+      );
+    }
+
+    if (typeof patch.title === 'string' && patch.title.trim()) {
+      track.title = patch.title.trim();
+    }
+    if (typeof patch.artistDisplay === 'string' && patch.artistDisplay.trim()) {
+      track.artistDisplay = patch.artistDisplay.trim();
+    }
+    if (typeof patch.composerHandle === 'string') {
+      const normalized = normalizeInstagramHandle(patch.composerHandle);
+      track.composerHandle = normalized;
+    }
+    if (typeof patch.genre === 'string' && patch.genre.trim()) {
+      track.genre = patch.genre.trim();
+    }
+    if (typeof patch.isOriginal === 'boolean') {
+      track.isOriginal = patch.isOriginal;
+    }
+
+    const nextLinks = { ...(track.socialLinks ?? {}) };
+    if (typeof patch.composerHandle === 'string') {
+      nextLinks.instagram = track.composerHandle
+        ? `https://instagram.com/${track.composerHandle.replace(/^@/, '')}`
+        : undefined;
+    }
+    if (patch.spotifyUrl !== undefined) {
+      nextLinks.spotify = patch.spotifyUrl?.trim() || undefined;
+    }
+    if (patch.tiktokUrl !== undefined) {
+      nextLinks.tiktok = patch.tiktokUrl?.trim() || undefined;
+    }
+    track.socialLinks = nextLinks;
+    track.updatedAt = new Date().toISOString();
+
+    if (track.artistDisplay.trim().length >= 2) {
+      try {
+        getArtistDirectoryService().upsertArtist({
+          name: track.artistDisplay,
+          instagramHandle: track.composerHandle,
+          spotifyUrl: nextLinks.spotify ?? '',
+          tiktokUrl: nextLinks.tiktok ?? '',
+          genre: track.genre,
+          isOriginal: track.isOriginal,
+        });
+      } catch {
+        // Não bloqueia edição da faixa se gravação em disco falhar
+      }
+    }
+
+    if (track.status === 'published' && track.lyrics) {
+      track.catalogVersion += 1;
+      getBarOperationsService().upsertPublishedTrack({
+        trackId: track.id,
+        title: track.title,
+        artistDisplay: track.artistDisplay,
+        composerHandle: track.composerHandle,
+        genre: track.genre,
+        isOriginal: track.isOriginal,
+        durationMs: track.durationMs ?? track.lyrics.durationMs,
+        catalogVersion: track.catalogVersion,
+        defaultPitchSemitones: 0,
+        musicalKey: track.detectedMusicalKey ?? track.musicalKey,
+        detectedMusicalKey: track.detectedMusicalKey ?? undefined,
+        detectedBpm: track.detectedBpm ?? undefined,
+        hasRealAudio: track.hasRealAudio,
+        instrumentalUrl: track.hasRealAudio
+          ? `/api/v1/tracks/${track.id}/media?stem=instrumental`
+          : undefined,
+        vocalsUrl: track.hasRealAudio
+          ? `/api/v1/tracks/${track.id}/media?stem=vocals`
+          : undefined,
+        lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
+        lyrics: track.lyrics,
+        socialLinks: buildBarTrackSocialLinks(track),
+      });
+    }
+
     return track;
   }
 
@@ -806,9 +924,7 @@ export class ComposerPortalService {
         : undefined,
       lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
       lyrics: track.lyrics,
-      socialLinks: {
-        instagram: `https://instagram.com/${track.composerHandle.replace(/^@/, '')}`,
-      },
+      socialLinks: buildBarTrackSocialLinks(track),
     });
 
     return track;

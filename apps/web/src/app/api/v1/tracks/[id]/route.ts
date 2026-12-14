@@ -1,5 +1,21 @@
+import { z } from 'zod';
 import { getComposerPortalService } from '@/lib/composer-service';
 import { handleApiError, jsonOk } from '@/lib/http';
+
+const updateTrackMetadataSchema = z.object({
+  title: z.string().trim().min(2, 'Título deve ter pelo menos 2 caracteres.').max(140).optional(),
+  artistDisplay: z
+    .string()
+    .trim()
+    .min(2, 'Nome do artista deve ter pelo menos 2 caracteres.')
+    .max(120)
+    .optional(),
+  composerHandle: z.string().trim().max(120).optional(),
+  genre: z.string().trim().min(2, 'Gênero deve ter pelo menos 2 caracteres.').max(80).optional(),
+  isOriginal: z.boolean().optional(),
+  spotifyUrl: z.string().trim().max(240).optional().nullable(),
+  tiktokUrl: z.string().trim().max(240).optional().nullable(),
+});
 
 export async function GET(
   _request: Request,
@@ -9,6 +25,22 @@ export async function GET(
     const { id } = await context.params;
     const service = getComposerPortalService();
     return jsonOk({ track: service.getTrackById(id) });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function PATCH(
+  request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  try {
+    const { id } = await context.params;
+    const body = await request.json();
+    const patch = updateTrackMetadataSchema.parse(body);
+    const service = getComposerPortalService();
+    const track = service.updateTrackMetadata(id, patch);
+    return jsonOk({ track });
   } catch (err) {
     return handleApiError(err);
   }
