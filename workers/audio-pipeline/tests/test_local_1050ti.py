@@ -329,6 +329,24 @@ class Local1050TiWorkerTests(unittest.TestCase):
         # Pausas instrumentais restauradas entre 37.82..45.44 e 65.50..73.52
         self.assertGreaterEqual(len(fixed_doc["instrumentalBreaks"]), 3)
 
+    def test_reconcile_splits_long_unmatched_audio_into_verse_sized_phrases(self) -> None:
+        raw_lines = [
+            "Primeira linha certa",
+            "Última linha certa",
+        ]
+        asr_segments = [
+            {"start": 1.0, "end": 4.0, "text": "Primeira linha certa"},
+            {"start": 5.0, "end": 8.0, "text": "Refrao extra repetido no meio"},
+            {"start": 9.2, "end": 12.2, "text": "Mais uma frase cantada aqui"},
+            {"start": 13.5, "end": 16.5, "text": "Outra frase fora do papel"},
+            {"start": 18.0, "end": 21.0, "text": "Última linha certa"},
+        ]
+        rec = reconcile_lyrics_with_asr(raw_lines, extract_asr_words(asr_segments), 30_000)
+        self.assertEqual(len(rec["unmatchedAudioPhrases"]), 3)
+        self.assertEqual(rec["unmatchedAudioPhrases"][0]["heardText"], "refrao extra repetido no meio")
+        self.assertEqual(rec["unmatchedAudioPhrases"][1]["heardText"], "mais uma frase cantada aqui")
+        self.assertEqual(rec["unmatchedAudioPhrases"][2]["heardText"], "outra frase fora do papel")
+
 
 if __name__ == "__main__":
     unittest.main()

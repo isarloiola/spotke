@@ -353,7 +353,7 @@ def reconcile_lyrics_with_asr(
         kept_anchors = anchors
         removed_unsung = []
 
-    # Detecta trechos cantados no ASR não reivindicados pela letra (>= 3 palavras e >= 1200ms)
+    # Detecta trechos cantados no ASR não reivindicados pela letra, quebrando em blocos do tamanho de versos
     claimed_word_indices: set[int] = set()
     for a in kept_anchors:
         ws = a["asrWordStartIdx"]
@@ -369,27 +369,48 @@ def reconcile_lyrics_with_asr(
             while w_idx < total_asr and w_idx not in claimed_word_indices:
                 w_idx += 1
             run_e = w_idx
-            if run_e - run_s >= 3:
-                p_start = int(asr_words[run_s]["startMs"])
-                p_end = min(duration_ms, int(asr_words[run_e - 1]["endMs"]))
-                if p_end - p_start >= 1_200:
-                    heard_text = " ".join(asr_words[k]["text"] for k in range(run_s, run_e)).strip()
+
+            # Quebra execuções longas em sub-blocos do tamanho de versos (por pausa >= 550ms, >= 9 palavras ou >= 5.5s)
+            chunk_s = run_s
+            for k in range(run_s + 1, run_e + 1):
+                should_split = k == run_e
+                if not should_split:
+                    gap_ms = int(asr_words[k]["startMs"]) - int(asr_words[k - 1]["endMs"])
+                    chunk_span = int(asr_words[k]["endMs"]) - int(asr_words[chunk_s]["startMs"])
+                    if gap_ms >= 550 or (k - chunk_s) >= 9 or chunk_span >= 5_500:
+                        should_split = True
+
+                if not should_split:
+                    continue
+
+                c_len = k - chunk_s
+                p_start = int(asr_words[chunk_s]["startMs"])
+                p_end = min(duration_ms, int(asr_words[k - 1]["endMs"]))
+                c_dur = p_end - p_start
+
+                if (c_len >= 2 and c_dur >= 900) or (c_len >= 3 and c_dur >= 600):
+                    heard_text = " ".join(
+                        asr_words[m]["text"] for m in range(chunk_s, k)
+                    ).strip()
                     suggested_line: str | None = None
                     best_sug_score = 0.0
                     heard_norm = tokenize_pt(heard_text)
-                    for cand_line, cand_tok in zip(clean_lines, tokenized_lines):
-                        s = _score_line_against_window(cand_tok, asr_words[run_s:run_e])
-                        if s > best_sug_score and len(heard_norm) >= 2:
-                            best_sug_score = s
-                            suggested_line = cand_line
+                    if len(heard_norm) >= 2:
+                        for cand_line, cand_tok in zip(clean_lines, tokenized_lines):
+                            s = _score_line_against_window(cand_tok, asr_words[chunk_s:k])
+                            if s > best_sug_score:
+                                best_sug_score = s
+                                suggested_line = cand_line
                     phrase_entry: dict[str, Any] = {
                         "startMs": p_start,
                         "endMs": p_end,
                         "heardText": heard_text,
                     }
-                    if suggested_line and best_sug_score >= 0.62:
+                    if suggested_line and best_sug_score >= 0.58:
                         phrase_entry["suggestedLine"] = suggested_line
                     unmatched_phrases.append(phrase_entry)
+
+                chunk_s = k
         else:
             w_idx += 1
 

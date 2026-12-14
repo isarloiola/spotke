@@ -61,7 +61,10 @@ export function KaraokeLyricsView({
         </div>
       ) : state.activeLine ? (
         <div className="max-w-5xl leading-tight">
-          <p className="flex flex-wrap justify-center gap-x-3 gap-y-2 text-4xl font-extrabold tracking-tight sm:text-5xl lg:text-6xl">
+          <p
+            className="flex flex-wrap justify-center gap-x-3 gap-y-2 text-4xl font-extrabold tracking-tight sm:text-5xl lg:text-6xl"
+            style={{ columnGap: '0.32em', rowGap: '0.18em' }}
+          >
             {state.activeLine.words.map((word, idx) => {
               const pct = Math.round(word.fillRatio * 100);
               const style: CSSProperties =

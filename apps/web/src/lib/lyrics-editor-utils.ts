@@ -99,7 +99,53 @@ export function recomputeInstrumentalBreaks(
   return breaks;
 }
 
-function normalizeSequentialLines(lines: LyricLine[], durationMs: number): LyricLine[] {
+export function syncLineWords(line: LyricLine, prevLine?: LyricLine): LyricWord[] {
+  const tokens = line.text
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (
+    prevLine &&
+    tokens.length > 0 &&
+    prevLine.words.length === tokens.length
+  ) {
+    if (line.startMs === prevLine.startMs && line.endMs === prevLine.endMs) {
+      return prevLine.words.map((w, idx) => ({
+        text: tokens[idx]!,
+        t0: w.t0,
+        t1: w.t1,
+      }));
+    }
+
+    const prevSpan = Math.max(1, prevLine.endMs - prevLine.startMs);
+    const nextSpan = Math.max(tokens.length, line.endMs - line.startMs);
+    let cursor = line.startMs;
+
+    return prevLine.words.map((w, idx) => {
+      const rel0 = (w.t0 - prevLine.startMs) / prevSpan;
+      const rel1 = (w.t1 - prevLine.startMs) / prevSpan;
+      const mapped0 = Math.round(line.startMs + rel0 * nextSpan);
+      const mapped1 = Math.round(line.startMs + rel1 * nextSpan);
+      const t0 = Math.max(cursor, Math.min(line.endMs, mapped0));
+      const t1 = Math.max(t0, Math.min(line.endMs, mapped1));
+      cursor = t0;
+      return {
+        text: tokens[idx]!,
+        t0,
+        t1,
+      };
+    });
+  }
+
+  return redistributeLineWords(line.text, line.startMs, line.endMs);
+}
+
+function normalizeSequentialLines(
+  lines: LyricLine[],
+  durationMs: number,
+  originalSnapshot?: ReadonlyArray<LyricLine | undefined>,
+): LyricLine[] {
   const MIN_LINE_MS = 150;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -116,14 +162,14 @@ function normalizeSequentialLines(lines: LyricLine[], durationMs: number): Lyric
         // Tenta encurtar o verso anterior se houver margem, senão empurra o atual
         if (prev.endMs - prev.startMs > MIN_LINE_MS + 40 && line.startMs >= prev.startMs + MIN_LINE_MS) {
           prev.endMs = Math.max(prev.startMs + MIN_LINE_MS, line.startMs - 20);
-          prev.words = redistributeLineWords(prev.text, prev.startMs, prev.endMs);
+          prev.words = syncLineWords(prev, originalSnapshot?.[i - 1]);
         } else {
           line.startMs = Math.min(durationMs - MIN_LINE_MS, prev.endMs + 20);
           line.endMs = Math.max(line.startMs + MIN_LINE_MS, Math.min(durationMs, line.endMs));
         }
       }
     }
-    line.words = redistributeLineWords(line.text, line.startMs, line.endMs);
+    line.words = syncLineWords(line, originalSnapshot?.[i]);
   }
   return lines;
 }
@@ -182,7 +228,7 @@ export function updateVerseTiming(
     }
   }
 
-  cloned.lines = normalizeSequentialLines(cloned.lines, durationMs);
+  cloned.lines = normalizeSequentialLines(cloned.lines, durationMs, doc.lines);
   cloned.instrumentalBreaks = recomputeInstrumentalBreaks(cloned.lines, durationMs);
   return cloned;
 }
@@ -221,7 +267,7 @@ export function stampVerseStart(
     }
   }
 
-  cloned.lines = normalizeSequentialLines(cloned.lines, doc.durationMs);
+  cloned.lines = normalizeSequentialLines(cloned.lines, doc.durationMs, doc.lines);
   cloned.instrumentalBreaks = recomputeInstrumentalBreaks(cloned.lines, doc.durationMs);
   return cloned;
 }
@@ -275,7 +321,14 @@ export function insertVerseAfter(doc: LyricsDocument, lineIndex: number): Lyrics
     words: redistributeLineWords('Novo verso', newStart, newEnd),
   });
 
-  cloned.lines = normalizeSequentialLines(cloned.lines, cloned.durationMs);
+  const snapshotWithNewSlot: Array<LyricLine | undefined> = [...doc.lines];
+  snapshotWithNewSlot.splice(lineIndex + 1, 0, undefined);
+
+  cloned.lines = normalizeSequentialLines(
+    cloned.lines,
+    cloned.durationMs,
+    snapshotWithNewSlot,
+  );
   cloned.instrumentalBreaks = recomputeInstrumentalBreaks(cloned.lines, cloned.durationMs);
   return cloned;
 }
@@ -284,7 +337,12 @@ export function removeVerseAt(doc: LyricsDocument, lineIndex: number): LyricsDoc
   if (doc.lines.length <= 1) return doc;
   const cloned = structuredClone(doc);
   cloned.lines.splice(lineIndex, 1);
-  cloned.lines = normalizeSequentialLines(cloned.lines, cloned.durationMs);
+  const snapshotAfterRemove = doc.lines.filter((_, idx) => idx !== lineIndex);
+  cloned.lines = normalizeSequentialLines(
+    cloned.lines,
+    cloned.durationMs,
+    snapshotAfterRemove,
+  );
   cloned.instrumentalBreaks = recomputeInstrumentalBreaks(cloned.lines, cloned.durationMs);
   return cloned;
 }

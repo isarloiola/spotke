@@ -71,6 +71,8 @@ export function LyricsSyncStudio({
   const [onlyWarnings, setOnlyWarnings] = useState(false);
   const [showRemovedVerses, setShowRemovedVerses] = useState(false);
   const [showMissingPhrases, setShowMissingPhrases] = useState(false);
+  const [dismissedPhraseKeys, setDismissedPhraseKeys] = useState<string[]>([]);
+  const [phraseDrafts, setPhraseDrafts] = useState<Record<string, string>>({});
   const [audioError, setAudioError] = useState<string | null>(null);
 
   // Inputs temporários de timecode para digitação confortável sem sobrescrever enquanto digita
@@ -137,6 +139,21 @@ export function LyricsSyncStudio({
     if (vocalsRef.current) vocalsRef.current.currentTime = 0;
     if (instRef.current) instRef.current.currentTime = 0;
   }, [trackId]);
+
+  useEffect(() => {
+    setDismissedPhraseKeys([]);
+    setPhraseDrafts({});
+  }, [trackId, syncReport]);
+
+  const pendingAudioPhrases = useMemo(() => {
+    const raw = syncReport?.unmatchedAudioPhrases ?? [];
+    return raw
+      .map((phrase, idx) => ({
+        phrase,
+        key: `${phrase.startMs}-${phrase.endMs}-${idx}`,
+      }))
+      .filter((item) => !dismissedPhraseKeys.includes(item.key));
+  }, [syncReport, dismissedPhraseKeys]);
 
   const seekToMs = useCallback(
     (targetMs: number) => {
@@ -466,13 +483,13 @@ export function LyricsSyncStudio({
                   {showRemovedVerses ? '▲' : '▼'}
                 </button>
               )}
-              {syncReport.unmatchedAudioPhrases.length > 0 && (
+              {pendingAudioPhrases.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setShowMissingPhrases((v) => !v)}
                   className="cursor-pointer rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-bold text-amber-300 hover:bg-amber-500/20"
                 >
-                  {syncReport.unmatchedAudioPhrases.length} trechos extras no áudio{' '}
+                  {pendingAudioPhrases.length} trechos extras no áudio{' '}
                   {showMissingPhrases ? '▲' : '▼'}
                 </button>
               )}
@@ -494,61 +511,89 @@ export function LyricsSyncStudio({
             </div>
           )}
 
-          {showMissingPhrases && syncReport.unmatchedAudioPhrases.length > 0 && (
+          {showMissingPhrases && pendingAudioPhrases.length > 0 && (
             <div className="space-y-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-100">
               <p className="font-bold text-amber-300">
-                Trechos cantados no áudio sem verso correspondente na letra:
+                Trechos cantados no áudio sem verso correspondente na letra (edite o texto antes de inserir, se precisar):
               </p>
-              {syncReport.unmatchedAudioPhrases.map((phrase: UnmatchedAudioPhrase, pIdx: number) => {
-                const insertText = phrase.suggestedLine ?? phrase.heardText;
+              {pendingAudioPhrases.map(({ phrase, key }: { phrase: UnmatchedAudioPhrase; key: string }) => {
+                const draftValue =
+                  phraseDrafts[key] ?? phrase.suggestedLine ?? phrase.heardText;
                 return (
                   <div
-                    key={`${phrase.startMs}-${pIdx}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/20 bg-zinc-950/70 px-2.5 py-1.5"
+                    key={key}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/20 bg-zinc-950/70 px-2.5 py-2"
                   >
-                    <div className="min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={() => seekToMs(phrase.startMs)}
-                        className="mr-2 cursor-pointer font-mono font-bold text-amber-300 underline"
-                      >
-                        {formatTimecode(phrase.startMs)}–{formatTimecode(phrase.endMs)}
-                      </button>
-                      <span className="text-zinc-200">
-                        {phrase.suggestedLine
-                          ? `${phrase.suggestedLine} (ouvido: "${phrase.heardText}")`
-                          : `"${phrase.heardText}"`}
-                      </span>
-                    </div>
                     <button
                       type="button"
+                      onClick={() => void playFromMs(phrase.startMs)}
+                      title="Ouvir este trecho no áudio"
+                      className="shrink-0 cursor-pointer font-mono font-bold text-amber-300 underline"
+                    >
+                      ▶ {formatTimecode(phrase.startMs)}–{formatTimecode(phrase.endMs)}
+                    </button>
+                    <input
+                      type="text"
+                      value={draftValue}
+                      onChange={(e) =>
+                        setPhraseDrafts((prev) => ({
+                          ...prev,
+                          [key]: e.target.value,
+                        }))
+                      }
+                      placeholder="Corrija a frase antes de inserir..."
+                      className="min-w-[200px] flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs font-medium text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={!draftValue.trim()}
                       onClick={() => {
+                        const finalText = draftValue.trim();
+                        if (!finalText) return;
                         const startMs = clamp(phrase.startMs, 0, Math.max(0, durationMs - 200));
                         const endMs = clamp(phrase.endMs, startMs + 200, durationMs);
-                        const nextLines: LyricLine[] = [
-                          ...lyrics.lines,
-                          {
-                            index: lyrics.lines.length,
-                            section: insertText.toLowerCase().includes('refr')
-                              ? 'refrao'
-                              : 'verso-1',
-                            startMs,
-                            endMs,
-                            text: insertText,
-                            words: redistributeLineWords(insertText, startMs, endMs),
-                          },
-                        ]
+                        const newLine: LyricLine = {
+                          index: lyrics.lines.length,
+                          section: finalText.toLowerCase().includes('refr')
+                            ? 'refrao'
+                            : 'verso-1',
+                          startMs,
+                          endMs,
+                          text: finalText,
+                          words: redistributeLineWords(finalText, startMs, endMs),
+                        };
+                        const nextLines: LyricLine[] = [...lyrics.lines, newLine]
                           .sort((a, b) => a.startMs - b.startMs)
                           .map((l, idx) => ({ ...l, index: idx }));
+                        const insertedIdx = nextLines.indexOf(newLine);
                         onChange({
                           ...lyrics,
                           lines: nextLines,
                           instrumentalBreaks: recomputeInstrumentalBreaks(nextLines, durationMs),
                         });
+                        if (insertedIdx >= 0) {
+                          setSelectedIdx(insertedIdx);
+                        }
+                        setDismissedPhraseKeys((prev) => [...prev, key]);
+                        if (pendingAudioPhrases.length <= 1) {
+                          setShowMissingPhrases(false);
+                        }
                       }}
-                      className="shrink-0 cursor-pointer rounded bg-amber-500 px-2 py-0.5 font-extrabold text-zinc-950 hover:bg-amber-400"
+                      className="shrink-0 cursor-pointer rounded bg-amber-500 px-2.5 py-1 font-extrabold text-zinc-950 hover:bg-amber-400 disabled:opacity-40"
                     >
                       + Inserir verso
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDismissedPhraseKeys((prev) => [...prev, key]);
+                        if (pendingAudioPhrases.length <= 1) {
+                          setShowMissingPhrases(false);
+                        }
+                      }}
+                      className="shrink-0 cursor-pointer rounded border border-zinc-700 px-2 py-1 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200"
+                    >
+                      Ignorar
                     </button>
                   </div>
                 );

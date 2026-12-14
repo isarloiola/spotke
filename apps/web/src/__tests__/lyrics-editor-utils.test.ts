@@ -102,6 +102,58 @@ describe('lyrics-editor-utils e local-media-storage', () => {
     expect(lyricsDocumentSchema.safeParse(afterRemove).success).toBe(true);
   });
 
+  it('preserva os timestamps palavra por palavra dos outros versos ao editar texto e mantém tempos com mesma contagem de palavras', () => {
+    const initial = lyricsDocumentSchema.parse({
+      schemaVersion: 1,
+      trackId: '11111111-1111-4111-8111-111111111101',
+      language: 'pt-BR',
+      durationMs: 60_000,
+      instrumentalBreaks: [],
+      lines: [
+        {
+          index: 0,
+          section: 'verso-1',
+          startMs: 1_000,
+          endMs: 6_000,
+          text: 'Juro a forte voz',
+          words: [
+            { text: 'Juro', t0: 1_000, t1: 1_400 },
+            { text: 'a', t0: 1_450, t1: 1_650 },
+            { text: 'forte', t0: 3_200, t1: 4_100 },
+            { text: 'voz', t0: 4_200, t1: 6_000 },
+          ],
+        },
+        {
+          index: 1,
+          section: 'verso-1',
+          startMs: 7_000,
+          endMs: 12_000,
+          text: 'Outro verso aqui',
+          words: [
+            { text: 'Outro', t0: 7_000, t1: 7_350 },
+            { text: 'verso', t0: 8_900, t1: 9_600 },
+            { text: 'aqui', t0: 11_100, t1: 12_000 },
+          ],
+        },
+      ],
+    });
+
+    // Mesma contagem de palavras no verso 0 -> preserva timestamps Whisper tanto no 0 quanto no 1
+    const sameCountEdit = updateVerseTiming(initial, 0, { text: 'Chuva bem forte é' });
+    expect(sameCountEdit.lines[0]?.words).toEqual([
+      { text: 'Chuva', t0: 1_000, t1: 1_400 },
+      { text: 'bem', t0: 1_450, t1: 1_650 },
+      { text: 'forte', t0: 3_200, t1: 4_100 },
+      { text: 'é', t0: 4_200, t1: 6_000 },
+    ]);
+    expect(sameCountEdit.lines[1]?.words).toEqual(initial.lines[1]?.words);
+
+    // Contagem diferente no verso 0 -> redistribui só o verso 0, deixando verso 1 intacto
+    const diffCountEdit = updateVerseTiming(sameCountEdit, 0, { text: 'Chuva forte é Você agora' });
+    expect(diffCountEdit.lines[0]?.words).toHaveLength(5);
+    expect(diffCountEdit.lines[1]?.words).toEqual(initial.lines[1]?.words);
+  });
+
   it('sanitiza object keys e bloqueia path traversal', () => {
     expect(sanitizeObjectKey('/tracks/abc/instrumental.m4a')).toBe(
       'tracks/abc/instrumental.m4a',
