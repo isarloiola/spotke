@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BPS_SCALE, type LyricsDocument } from '@spotke/shared';
 import type { TrackSyncReport } from '@/lib/local-gpu-runner';
+import type { LyricsSearchCandidate } from '@/lib/lyrics-lookup';
 import { formatTimecode } from '@/lib/lyrics-editor-utils';
 import { ArtistPicker, type ArtistSuggestion } from './ArtistPicker';
 import { LyricsSyncStudio } from './LyricsSyncStudio';
@@ -202,7 +203,12 @@ export function ComposerPortalClient() {
   const [startingDraftProcess, setStartingDraftProcess] = useState(false);
   const draftLyricsInputRef = useRef<HTMLTextAreaElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const hasInitializedSelectionRef = useRef(false);
   const [rawLyricsText, setRawLyricsText] = useState('');
+  const [searchingLyrics, setSearchingLyrics] = useState(false);
+  const [lyricsCandidates, setLyricsCandidates] = useState<LyricsSearchCandidate[]>([]);
+  const [selectedLyricsCandidateId, setSelectedLyricsCandidateId] = useState<string | null>(null);
+  const [lyricsLookupNote, setLyricsLookupNote] = useState<string | null>(null);
   const [hasSeparateInstrumental, setHasSeparateInstrumental] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [instrumentalFile, setInstrumentalFile] = useState<File | null>(null);
@@ -247,23 +253,38 @@ export function ComposerPortalClient() {
     if (res.ok) {
       const data = (await res.json()) as { tracks: ComposerTrackView[] };
       setTracks(data.tracks);
-      const params =
-        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-      const requestedId = params?.get('trackId');
-      if (requestedId && data.tracks.some((t) => t.id === requestedId)) {
-        setSelectedId((cur) => cur ?? requestedId);
-      } else if (!selectedId && data.tracks[0]) {
-        const first = data.tracks[0];
-        setSelectedId(first.id);
-        setDraftLyrics(first.lyrics);
-        if (first.status !== 'draft' || first.lyrics) {
-          setActiveTab('review');
+
+      if (!hasInitializedSelectionRef.current) {
+        hasInitializedSelectionRef.current = true;
+        const params =
+          typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        const requestedId = params?.get('trackId');
+        const step = params?.get('step');
+
+        if (requestedId && data.tracks.some((t) => t.id === requestedId)) {
+          const target = data.tracks.find((t) => t.id === requestedId)!;
+          setSelectedId(target.id);
+          setDraftLyrics(target.lyrics);
+          if (step === 'lyrics' || (target.status === 'draft' && target.rawAudioKey && !target.lyrics)) {
+            setActiveTab('upload');
+          } else {
+            setActiveTab('review');
+          }
+        } else if (data.tracks[0]) {
+          const first = data.tracks[0];
+          setSelectedId(first.id);
+          setDraftLyrics(first.lyrics);
+          if (first.status !== 'draft' || first.lyrics) {
+            setActiveTab('review');
+          } else {
+            setActiveTab('upload');
+          }
+        } else {
+          setActiveTab('upload');
         }
-      } else if (data.tracks.length === 0) {
-        setActiveTab('upload');
       }
     }
-  }, [selectedId]);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -320,6 +341,9 @@ export function ComposerPortalClient() {
       setDraftLyrics(selectedTrack.lyrics);
       if (trackChanged) {
         setHasUnsavedLyrics(false);
+        setLyricsCandidates([]);
+        setSelectedLyricsCandidateId(null);
+        setLyricsLookupNote(null);
       }
     }
 
@@ -427,6 +451,7 @@ export function ComposerPortalClient() {
   }, [processingTrackId, loadTracks]);
 
   const startNewUploadForm = () => {
+    hasInitializedSelectionRef.current = true;
     setSelectedId(null);
     setTitle('');
     setArtistDisplay('');
@@ -440,11 +465,85 @@ export function ComposerPortalClient() {
     setUploadOriginBy('');
     setUploadOriginNotes('');
     setRawLyricsText('');
+    setLyricsCandidates([]);
+    setSelectedLyricsCandidateId(null);
+    setLyricsLookupNote(null);
     setSelectedFile(null);
     setInstrumentalFile(null);
+    if (audioInputRef.current) {
+      audioInputRef.current.value = '';
+    }
     setHasSeparateInstrumental(false);
     setActiveTab('upload');
     setFeedback(null);
+  };
+
+  const handleLookupLyrics = async (mode: 'upload' | 'draft') => {
+    const targetTitle = mode === 'upload' ? title.trim() : editTitle.trim();
+    const targetArtist = mode === 'upload' ? artistDisplay.trim() : editArtist.trim();
+    const targetDurationMs =
+      mode === 'upload' ? localAudioDurationMs : (selectedTrack?.durationMs ?? null);
+
+    if (targetTitle.length < 2) {
+      const msg = 'Informe o título da música acima (ou selecione o arquivo) antes de buscar a letra.';
+      setLyricsLookupNote(msg);
+      setFeedback({ type: 'err', text: msg });
+      return;
+    }
+
+    setSearchingLyrics(true);
+    setLyricsLookupNote(`Buscando letra de "${targetTitle}"...`);
+    setFeedback(null);
+
+    try {
+      const res = await fetch('/api/v1/lyrics/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: targetTitle,
+          artist: targetArtist || undefined,
+          durationMs: targetDurationMs ?? undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        best?: LyricsSearchCandidate | null;
+        candidates?: LyricsSearchCandidate[];
+        error?: { message?: string };
+      };
+
+      if (!res.ok) {
+        const errMsg = data.error?.message ?? 'Não foi possível buscar a letra agora.';
+        setLyricsLookupNote(errMsg);
+        setFeedback({ type: 'err', text: errMsg });
+        return;
+      }
+
+      const list = Array.isArray(data.candidates) ? data.candidates : [];
+      setLyricsCandidates(list);
+
+      if (!data.best) {
+        setSelectedLyricsCandidateId(null);
+        setLyricsLookupNote(
+          `Nenhuma letra encontrada online para "${targetTitle}". Cole a letra manualmente abaixo.`,
+        );
+        return;
+      }
+
+      setSelectedLyricsCandidateId(data.best.id);
+      if (mode === 'upload') {
+        setRawLyricsText(data.best.lyrics);
+      } else {
+        setDraftLyricsInput(data.best.lyrics);
+      }
+      const durText = data.best.durationSec ? ` · ${formatTimecode(data.best.durationSec * 1000)}` : '';
+      setLyricsLookupNote(
+        `Letra encontrada: "${data.best.title}" — ${data.best.artist}${durText} (${data.best.source}). Confira se os versos batem com seu áudio.`,
+      );
+    } catch {
+      setLyricsLookupNote('Falha de comunicação ao buscar a letra online.');
+    } finally {
+      setSearchingLyrics(false);
+    }
   };
 
   const handleSelectAudioFile = (file: File | null) => {
@@ -1550,12 +1649,49 @@ export function ComposerPortalClient() {
                     </div>
 
                     <div>
-                      <label
-                        htmlFor="draft-lyrics-textarea"
-                        className="mb-1 block text-xs font-bold text-zinc-300"
-                      >
-                        Letra completa (um verso por linha — Português, Inglês ou Espanhol) *
-                      </label>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor="draft-lyrics-textarea"
+                          className="text-xs font-bold text-zinc-300"
+                        >
+                          Letra completa (um verso por linha — Português, Inglês ou Espanhol) *
+                        </label>
+                        <button
+                          type="button"
+                          disabled={searchingLyrics}
+                          onClick={() => void handleLookupLyrics('draft')}
+                          className="cursor-pointer rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1 text-[11px] font-extrabold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
+                        >
+                          {searchingLyrics ? 'Buscando letra...' : 'Buscar letra com IA'}
+                        </button>
+                      </div>
+                      {lyricsLookupNote && (
+                        <p className="mb-2 text-[11px] text-sky-300" aria-live="polite">
+                          {lyricsLookupNote}
+                        </p>
+                      )}
+                      {lyricsCandidates.length > 1 && (
+                        <div className="mb-2 flex flex-wrap gap-1.5">
+                          {lyricsCandidates.map((cand, idx) => (
+                            <button
+                              key={cand.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedLyricsCandidateId(cand.id);
+                                setDraftLyricsInput(cand.lyrics);
+                              }}
+                              className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[10px] font-bold transition ${
+                                selectedLyricsCandidateId === cand.id
+                                  ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                                  : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-600'
+                              }`}
+                            >
+                              Versão {idx + 1}
+                              {cand.durationSec ? ` · ${formatTimecode(cand.durationSec * 1000)}` : ''}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <textarea
                         id="draft-lyrics-textarea"
                         ref={draftLyricsInputRef}
@@ -1963,24 +2099,67 @@ export function ComposerPortalClient() {
                   </div>
 
                   {/* Bloco 4: Letra Completa */}
-                  <div className="space-y-2 rounded-2xl border border-zinc-800 bg-zinc-950/60 p-4 sm:p-5">
-                    <div className="flex items-center justify-between gap-2">
+                  <div className="space-y-2.5 rounded-2xl border border-zinc-800 bg-zinc-950/60 p-4 sm:p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <label
                         htmlFor="upload-lyrics-textarea"
                         className="text-xs font-extrabold tracking-wider text-zinc-200 uppercase"
                       >
                         4. Letra Completa (um verso por linha) *
                       </label>
-                      <span className="rounded bg-zinc-900 px-2 py-0.5 text-[11px] font-bold text-zinc-400">
-                        {rawLyricsLineCount} {rawLyricsLineCount === 1 ? 'verso' : 'versos'}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-zinc-900 px-2 py-0.5 text-[11px] font-bold text-zinc-400">
+                          {rawLyricsLineCount} {rawLyricsLineCount === 1 ? 'verso' : 'versos'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={searchingLyrics}
+                          onClick={() => void handleLookupLyrics('upload')}
+                          className="cursor-pointer rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1 text-[11px] font-extrabold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
+                        >
+                          {searchingLyrics ? 'Buscando letra...' : 'Buscar letra com IA'}
+                        </button>
+                      </div>
                     </div>
+
+                    {lyricsLookupNote && (
+                      <p className="text-[11px] text-sky-300" aria-live="polite">
+                        {lyricsLookupNote}
+                      </p>
+                    )}
+
+                    {lyricsCandidates.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold text-zinc-500 uppercase">
+                          Versões encontradas:
+                        </span>
+                        {lyricsCandidates.map((cand, idx) => (
+                          <button
+                            key={cand.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedLyricsCandidateId(cand.id);
+                              setRawLyricsText(cand.lyrics);
+                            }}
+                            className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[10px] font-bold transition ${
+                              selectedLyricsCandidateId === cand.id
+                                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                                : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-600'
+                            }`}
+                          >
+                            Versão {idx + 1} · {cand.artist}
+                            {cand.durationSec ? ` (${formatTimecode(cand.durationSec * 1000)})` : ''}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     <textarea
                       id="upload-lyrics-textarea"
                       required
                       rows={8}
                       placeholder={
-                        'Cole aqui toda a letra cantada na música (um verso por linha).\nLinhas em branco separam estrofes.'
+                        'Cole aqui toda a letra cantada ou clique em "Buscar letra com IA" acima.\nLinhas em branco separam estrofes.'
                       }
                       value={rawLyricsText}
                       onChange={(e) => setRawLyricsText(e.target.value)}
