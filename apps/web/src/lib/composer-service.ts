@@ -217,6 +217,7 @@ export class ComposerPortalService {
   private readonly tombstones = new Map<string, TrackTombstoneRecord>();
   private readonly exports: CatalogExportRecord[] = [];
   private nextCatalogVersion = 1;
+  private lastStateMtimeMs = 0;
   private readonly persistToDisk: boolean;
   private readonly stateFilePath: string;
   private readonly mediaRoot?: string;
@@ -244,6 +245,9 @@ export class ComposerPortalService {
 
   private hydrateFromDisk(): void {
     const state = loadStudioStateFromFile(this.stateFilePath);
+    this.tracks.clear();
+    this.tombstones.clear();
+    this.exports.length = 0;
     this.nextCatalogVersion = state.nextCatalogVersion;
 
     if (state.customBars.length > 0) {
@@ -288,6 +292,28 @@ export class ComposerPortalService {
     const recoveredOrphans = this.recoverOrphanedTracksFromDisk();
     if (recoveredOrphans > 0) {
       this.persistState();
+    } else if (existsSync(this.stateFilePath)) {
+      try {
+        this.lastStateMtimeMs = statSync(this.stateFilePath).mtimeMs;
+      } catch {
+        // Ignora
+      }
+    }
+  }
+
+  private syncFromDiskIfChanged(): void {
+    if (!this.persistToDisk) return;
+    for (const track of this.tracks.values()) {
+      if (track.status === 'processing') return;
+    }
+    try {
+      if (!existsSync(this.stateFilePath)) return;
+      const diskMtime = statSync(this.stateFilePath).mtimeMs;
+      if (diskMtime > this.lastStateMtimeMs) {
+        this.hydrateFromDisk();
+      }
+    } catch {
+      // Ignora leitura concorrente transitória
     }
   }
 
@@ -558,6 +584,9 @@ export class ComposerPortalService {
         exports: [...this.exports],
         customBars: this.barServiceProvider().getCustomBars(),
       });
+      if (existsSync(this.stateFilePath)) {
+        this.lastStateMtimeMs = statSync(this.stateFilePath).mtimeMs;
+      }
     } catch {
       // Evita falha fatal se houver bloqueio transitório de arquivo no Windows
     }
@@ -616,12 +645,14 @@ export class ComposerPortalService {
   }
 
   listTracks(ownerId?: string): ComposerTrackRecord[] {
+    this.syncFromDiskIfChanged();
     const all = Array.from(this.tracks.values());
     const filtered = ownerId ? all.filter((t) => t.ownerId === ownerId) : all;
     return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   getTrackById(trackId: string): ComposerTrackRecord {
+    this.syncFromDiskIfChanged();
     const track = this.tracks.get(trackId);
     if (!track) {
       throw new DomainError('Música não encontrada.', 404, 'TRACK_NOT_FOUND');

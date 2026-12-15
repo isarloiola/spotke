@@ -18,7 +18,8 @@
     "db:generate": "pnpm --filter @spotke/shared build && pnpm --filter @spotke/db db:generate",
     "db:migrate": "pnpm --filter @spotke/db db:migrate",
     "db:studio": "pnpm --filter @spotke/db db:studio",
-    "package:export": "node scripts/export-spotke.mjs"
+    "package:export": "node scripts/export-spotke.mjs",
+    "youtube:import": "node scripts/import-youtube-profile.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",

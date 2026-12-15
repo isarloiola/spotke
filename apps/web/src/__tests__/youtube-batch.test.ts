@@ -119,6 +119,19 @@ describe('YouTubeBatchService e URL helpers', () => {
       }),
       downloadAudio: downloadMock,
       lookupLyrics: lookupLyricsMock,
+      lookupArtist: vi.fn(async (name: string) => ({
+        id: `art-${name.toLowerCase().replace(/\s+/g, '-')}`,
+        name,
+        normalizedName: name.toLowerCase(),
+        instagramHandle: '@artista_teste',
+        spotifyUrl: 'https://open.spotify.com/artist/test123',
+        tiktokUrl: 'https://tiktok.com/@artista_teste',
+        genre: 'Sertanejo',
+        pictureUrl: '',
+        isOriginal: false,
+        source: 'deezer+wikidata' as const,
+        updatedAt: new Date().toISOString(),
+      })),
       cancelGpuJob: () => true,
     });
 
@@ -150,8 +163,10 @@ describe('YouTubeBatchService e URL helpers', () => {
     expect(tracks).toHaveLength(2);
     expect(tracks.every((t) => t.status === 'ready_for_review')).toBe(true);
     expect(tracks.every((t) => t.origin?.uploadedBy === 'hokage22b')).toBe(true);
+    expect(tracks[0]?.socialLinks?.spotify).toBe('https://open.spotify.com/artist/test123');
+    expect(tracks[0]?.composerHandle).toBe('@artista_teste');
 
-    // Re-executar com skipExisting pula as 2 já importadas e só tenta a que falhou antes
+    // Deduplicação por (artistDisplay, title) mesmo sem sourceUrl
     const secondRun = await batchService.startBatch({
       url: 'https://www.youtube.com/playlist?list=PLTEST',
       skipExisting: true,
@@ -168,6 +183,43 @@ describe('YouTubeBatchService e URL helpers', () => {
     expect(secondCurrent.items[1]?.status).toBe('failed');
     expect(secondCurrent.items[2]?.status).toBe('skipped');
     expect(composerService.listTracks()).toHaveLength(2);
+
+    // Nova URL diferente para música com mesmo (Artista, Título) também é pulada
+    const manualTrack = composerService.createTrackDraft(
+      'hokage22b',
+      {
+        title: 'Musica Manual',
+        artistDisplay: 'MORADA',
+        genre: 'Gospel',
+        rawLyricsText: 'Verso um manual longo o suficiente',
+        uploadFilename: 'manual.mp3',
+        uploadContentType: 'audio/mpeg',
+        uploadSizeBytes: 2048,
+      },
+      '@morada',
+    );
+    expect(manualTrack.track.sourceUrl).toBeNull();
+    const previewManual = await new YouTubeBatchService({
+      composerService,
+      stateFilePath: batchFile,
+      inspectSource: async () => ({
+        isPlaylist: false,
+        playlistTitle: 'Teste Dup',
+        totalFound: 1,
+        entries: [
+          {
+            videoId: 'new-yt-id',
+            url: 'https://www.youtube.com/watch?v=new-yt-id',
+            rawTitle: 'MORADA - Música Manual [Clipe Oficial]',
+            title: 'Música Manual',
+            artistDisplay: 'MORADA',
+            durationSec: 200,
+          },
+        ],
+      }),
+    }).previewSource('https://www.youtube.com/watch?v=new-yt-id');
+    expect(previewManual.existingCount).toBe(1);
+    expect(previewManual.entries[0]?.alreadyImported).toBe(true);
   });
 
   it('cancela lote em andamento e marca faixas pendentes como skipped', async () => {
@@ -228,6 +280,7 @@ describe('YouTubeBatchService e URL helpers', () => {
       }),
       downloadAudio: downloadMock,
       lookupLyrics: async () => ({ best: null, candidates: [] }),
+      lookupArtist: async () => null,
       cancelGpuJob: () => true,
     });
 

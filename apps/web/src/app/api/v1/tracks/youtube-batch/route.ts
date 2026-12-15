@@ -6,7 +6,8 @@ const startBatchSchema = z.object({
   url: z.string().trim().min(5, 'Informe o link do YouTube ou playlist.'),
   genre: z.string().trim().min(1).max(60).optional(),
   language: z.string().trim().min(1).max(20).optional(),
-  maxItems: z.number().int().min(1).max(200).optional(),
+  maxItems: z.number().int().min(1).max(1000).optional(),
+  filterNonMusic: z.boolean().optional(),
   skipExisting: z.boolean().optional(),
   autoProcess: z.boolean().optional(),
 });

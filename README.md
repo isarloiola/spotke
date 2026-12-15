@@ -47,6 +47,9 @@ pnpm build
 # Exportar pacotes .spotke pelo terminal
 pnpm package:export --demo --mode full --out .\exports\demo.spotke
 pnpm package:export --bar bar-piloto --mode delta --out .\exports\bar-piloto-delta.spotke
+
+# Importar e converter todas as músicas de um perfil (/playlists) ou playlist do YouTube em segundo plano
+pnpm youtube:import -- --url https://www.youtube.com/@justhokage22b/playlists
 ```
 
 ## Mapa de Rotas Principais

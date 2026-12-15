@@ -6,6 +6,7 @@ type BatchStatus = 'running' | 'completed' | 'cancelled' | 'interrupted';
 type BatchItemStatus =
   | 'pending'
   | 'downloading'
+  | 'enriching_artist'
   | 'fetching_lyrics'
   | 'processing_gpu'
   | 'done'
@@ -45,16 +46,25 @@ interface BatchJobView {
 
 interface PlaylistPreviewView {
   isPlaylist: boolean;
+  isChannelPlaylists?: boolean;
   playlistTitle: string;
   totalFound: number;
   newCount: number;
   existingCount: number;
+  excludedPlaylists?: string[];
+  excludedCounts?: {
+    unavailable: number;
+    duplicate: number;
+    duration_out_of_range: number;
+    non_music_title: number;
+  };
   entries: Array<{
     videoId: string;
     url: string;
     title: string;
     artistDisplay: string;
     durationSec: number | null;
+    playlistTitle?: string;
     alreadyImported: boolean;
   }>;
 }
@@ -77,6 +87,7 @@ const LANGUAGE_OPTIONS = [
 const STATUS_BADGE: Record<BatchItemStatus, { label: string; cls: string }> = {
   pending: { label: 'Na fila', cls: 'bg-zinc-800 text-zinc-300' },
   downloading: { label: 'Baixando MP3', cls: 'bg-sky-500/20 text-sky-300' },
+  enriching_artist: { label: 'Buscando artista', cls: 'bg-fuchsia-500/20 text-fuchsia-300' },
   fetching_lyrics: { label: 'Buscando letra', cls: 'bg-indigo-500/20 text-indigo-300' },
   processing_gpu: { label: 'GTX 1050 Ti', cls: 'bg-amber-500/20 text-amber-300' },
   done: { label: 'Pronta p/ revisar', cls: 'bg-emerald-500/20 text-emerald-300' },
@@ -295,7 +306,7 @@ export function YouTubeBatchImporter({
           <input
             id="youtube-batch-url"
             type="url"
-            placeholder="https://www.youtube.com/playlist?list=... ou https://youtu.be/..."
+            placeholder="https://www.youtube.com/@usuario/playlists ou .../playlist?list=..."
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500"
@@ -352,10 +363,10 @@ export function YouTubeBatchImporter({
               id="youtube-batch-max"
               type="number"
               min={1}
-              max={200}
+              max={1000}
               value={maxItems}
               onChange={(e) =>
-                setMaxItems(Math.max(1, Math.min(200, Number(e.target.value) || 50)))
+                setMaxItems(Math.max(1, Math.min(1000, Number(e.target.value) || 50)))
               }
               className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white"
             />
@@ -403,7 +414,7 @@ export function YouTubeBatchImporter({
             <div>
               <p className="font-black text-white">{preview.playlistTitle}</p>
               <p className="text-zinc-400">
-                {preview.totalFound} faixa(s) encontrada(s) ·{' '}
+                {preview.totalFound} música(s) válida(s) ·{' '}
                 <span className="text-emerald-300">{preview.newCount} nova(s)</span>
                 {preview.existingCount > 0 && (
                   <>
@@ -412,6 +423,24 @@ export function YouTubeBatchImporter({
                   </>
                 )}
               </p>
+              {((preview.excludedPlaylists?.length ?? 0) > 0 ||
+                (preview.excludedCounts &&
+                  preview.excludedCounts.non_music_title +
+                    preview.excludedCounts.duration_out_of_range >
+                    0)) && (
+                <p className="mt-0.5 text-[11px] text-amber-300/90">
+                  Filtrado automaticamente:{' '}
+                  {preview.excludedPlaylists && preview.excludedPlaylists.length > 0
+                    ? `playlists ignoradas (${preview.excludedPlaylists.join(', ')})`
+                    : ''}
+                  {preview.excludedCounts &&
+                  preview.excludedCounts.non_music_title +
+                    preview.excludedCounts.duration_out_of_range >
+                    0
+                    ? ` · ${preview.excludedCounts.non_music_title} não-música(s) · ${preview.excludedCounts.duration_out_of_range} fora da duração`
+                    : ''}
+                </p>
+              )}
             </div>
             <button
               type="button"

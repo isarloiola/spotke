@@ -1,12 +1,13 @@
 """
-Baixa áudio individual ou lista URLs de uma playlist do YouTube usando yt-dlp + FFmpeg local
-e retorna metadados limpos em JSON no stdout.
+Baixa áudio individual ou lista URLs de uma playlist / perfil (/playlists) do YouTube
+usando yt-dlp + FFmpeg local e retorna metadados limpos em JSON no stdout.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -47,6 +48,46 @@ UNAVAILABLE_TITLES = {
     "deleted video",
 }
 
+SKIP_PLAYLIST_KEYWORDS = (
+    "beats",
+    "lo-fi beats",
+    "lofi beats",
+    "curiosidades",
+    "fundo",
+    "podcasts",
+    "podcast",
+    "aulas",
+    "tutoriais",
+    "gameplay",
+    "shorts",
+    "vlogs",
+    "estudar",
+)
+
+NON_MUSIC_TITLE_PATTERN = re.compile(
+    r"\b("
+    r"type\s*beat|free\s*(?:for\s*profit\s*)?beat|freestyle\s*beat|rap\s*beat|hip\s*hop\s*beat|"
+    r"instrumental\s*(?:beat|20\d\d)?|karaoke|playback|full\s*album|[áa]lbum\s*completo|"
+    r"megamix|\bmix\b|1\s*hour|3\s*horas|relaxante|para\s*estudar|podcast|entrevista|"
+    r"document[áa]rio|tutorial|como\s*fazer|react|reagindo|subliminal|idoser|trailer|"
+    r"gameplay|compila[çc][ãa]o|status\s*whatsapp"
+    r")\b",
+    re.IGNORECASE,
+)
+
+MIN_SONG_DURATION_SEC = 55
+MAX_SONG_DURATION_SEC = 720
+
+
+def _base_ydl_opts() -> dict[str, Any]:
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+    }
+    if os.environ.get("SSL_CERT_FILE"):
+        opts["compat_opts"] = ["no-certifi"]
+    return opts
+
 
 def is_valid_youtube_url(raw_url: str) -> bool:
     try:
@@ -57,6 +98,40 @@ def is_valid_youtube_url(raw_url: str) -> bool:
         return False
     host = (parsed.hostname or "").lower()
     return host in ALLOWED_YOUTUBE_HOSTS
+
+
+def is_non_music_playlist(playlist_title: str) -> bool:
+    low = (playlist_title or "").strip().lower()
+    if not low:
+        return False
+    for kw in SKIP_PLAYLIST_KEYWORDS:
+        if kw in low:
+            return True
+    return False
+
+
+def is_non_music_title(raw_title: str) -> bool:
+    clean = (raw_title or "").strip()
+    if not clean or clean.lower() in UNAVAILABLE_TITLES:
+        return True
+    return bool(NON_MUSIC_TITLE_PATTERN.search(clean))
+
+
+def infer_playlist_genre_language(playlist_title: str) -> tuple[str, str]:
+    low = (playlist_title or "").strip().lower()
+    if any(k in low for k in ("louvor", "senhor", "gospel", "igreja")):
+        return "Gospel", "pt-BR"
+    if any(k in low for k in ("150 bpm", "funk")):
+        return "Funk", "pt-BR"
+    if any(k in low for k in ("amém", "amem", "kamaitachi", "viaj")):
+        return "Pop / Rap BR", "pt-BR"
+    if any(k in low for k in ("lowlife", "lil peep", "sadboy", "trap", "hrdtrp", "xxx", "pqp")):
+        return "Emo Rap / Trap", "en-US"
+    if any(k in low for k in ("ghost", "nova", "i like her")):
+        return "Indie / Alternative", "en-US"
+    if "empty notions" in low:
+        return "Drum & Bass", "en-US"
+    return "Repertório", "auto"
 
 
 def _clean_uploader_name(uploader: str | None) -> str:
@@ -108,93 +183,160 @@ def _normalize_entry_url(entry: dict[str, Any], fallback_url: str) -> str:
     return fallback_url
 
 
-def list_playlist_entries(raw_url: str, max_items: int = 100) -> dict[str, Any]:
-    """Lista entradas de um vídeo único ou playlist do YouTube sem baixar os arquivos."""
+def _is_playlist_pointer(entry: dict[str, Any]) -> bool:
+    url = str(entry.get("url") or entry.get("webpage_url") or "")
+    entry_type = str(entry.get("_type") or "")
+    return (
+        "playlist?list=" in url
+        or (entry_type in ("url", "playlist") and str(entry.get("ie_key") or "") == "YoutubeTab")
+    )
+
+
+def list_playlist_entries(
+    raw_url: str,
+    max_items: int = 1000,
+    filter_music: bool | None = None,
+) -> dict[str, Any]:
+    """
+    Lista entradas de um vídeo único, playlist ou perfil (/playlists) do YouTube sem baixar arquivos.
+    """
     ensure_runtime_tools_on_path()
     import yt_dlp
 
-    safe_limit = max(1, min(200, int(max_items)))
+    safe_limit = max(1, min(1000, int(max_items)))
+    is_channel_playlists_url = "/playlists" in raw_url.lower()
+    should_filter = is_channel_playlists_url if filter_music is None else bool(filter_music)
+
     ydl_opts = {
+        **_base_ydl_opts(),
         "extract_flat": "in_playlist",
         "ignoreerrors": True,
-        "quiet": True,
-        "no_warnings": True,
         "playlistend": safe_limit,
     }
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(raw_url, download=False)
 
-    if not isinstance(info, dict):
-        raise RuntimeError("Não foi possível ler os dados deste link do YouTube.")
+        if not isinstance(info, dict):
+            raise RuntimeError("Não foi possível ler os dados deste link do YouTube.")
 
-    raw_entries = info.get("entries")
-    is_playlist = isinstance(raw_entries, list) or "entries" in info
+        top_entries = [e for e in (info.get("entries") or []) if isinstance(e, dict)]
+        is_channel_playlists = is_channel_playlists_url or (
+            len(top_entries) > 0 and all(_is_playlist_pointer(e) for e in top_entries[:5])
+        )
 
-    items_to_parse: list[dict[str, Any]]
-    if "entries" in info:
-        items_to_parse = [e for e in (info.get("entries") or []) if isinstance(e, dict)]
-        playlist_title = str(info.get("title") or "Playlist do YouTube").strip()
-    else:
-        items_to_parse = [info]
-        is_playlist = False
-        playlist_title = str(info.get("title") or "Vídeo do YouTube").strip()
+        excluded_playlists: list[str] = []
+        excluded_counts: dict[str, int] = {
+            "unavailable": 0,
+            "duplicate": 0,
+            "duration_out_of_range": 0,
+            "non_music_title": 0,
+        }
+
+        playlists_to_scan: list[tuple[str, list[dict[str, Any]]]] = []
+        if is_channel_playlists:
+            playlist_title = str(info.get("title") or info.get("channel") or "Playlists do Canal").strip()
+            for pl_ptr in top_entries:
+                pl_title = str(pl_ptr.get("title") or "Playlist").strip()
+                if should_filter and is_non_music_playlist(pl_title):
+                    excluded_playlists.append(pl_title)
+                    continue
+                pl_url = _normalize_entry_url(pl_ptr, raw_url)
+                if "list=" not in pl_url and pl_ptr.get("id"):
+                    pl_url = f"https://www.youtube.com/playlist?list={pl_ptr['id']}"
+                pl_info = ydl.extract_info(pl_url, download=False)
+                if isinstance(pl_info, dict):
+                    sub_entries = [e for e in (pl_info.get("entries") or []) if isinstance(e, dict)]
+                    playlists_to_scan.append((pl_title, sub_entries))
+            is_playlist = True
+        elif "entries" in info:
+            playlist_title = str(info.get("title") or "Playlist do YouTube").strip()
+            playlists_to_scan.append((playlist_title, top_entries))
+            is_playlist = True
+        else:
+            playlist_title = str(info.get("title") or "Vídeo do YouTube").strip()
+            playlists_to_scan.append((playlist_title, [info]))
+            is_playlist = False
 
     normalized_entries: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
-    for entry in items_to_parse:
-        raw_title = str(entry.get("title") or "").strip()
-        if raw_title.lower() in UNAVAILABLE_TITLES:
-            continue
+    for pl_title, raw_items in playlists_to_scan:
+        inferred_genre, inferred_lang = infer_playlist_genre_language(pl_title)
+        for entry in raw_items:
+            raw_title = str(entry.get("title") or "").strip()
+            video_id = str(entry.get("id") or "").strip()
 
-        video_id = str(entry.get("id") or "").strip()
-        if video_id and video_id in seen_ids:
-            continue
+            if not raw_title or raw_title.lower() in UNAVAILABLE_TITLES:
+                excluded_counts["unavailable"] += 1
+                continue
 
-        entry_url = _normalize_entry_url(entry, raw_url)
-        if not is_valid_youtube_url(entry_url):
-            continue
+            if video_id and video_id in seen_ids:
+                excluded_counts["duplicate"] += 1
+                continue
 
-        title, artist_display = parse_youtube_title_artist(
-            raw_title,
-            uploader=entry.get("uploader") or entry.get("channel"),
-            artist_meta=entry.get("artist"),
-            track_meta=entry.get("track"),
-        )
+            duration_val = entry.get("duration")
+            duration_sec = (
+                int(round(float(duration_val)))
+                if isinstance(duration_val, (int, float)) and duration_val > 0
+                else None
+            )
 
-        duration_val = entry.get("duration")
-        duration_sec = (
-            int(round(float(duration_val)))
-            if isinstance(duration_val, (int, float)) and duration_val > 0
-            else None
-        )
+            if should_filter:
+                if duration_sec is not None and (
+                    duration_sec < MIN_SONG_DURATION_SEC or duration_sec > MAX_SONG_DURATION_SEC
+                ):
+                    excluded_counts["duration_out_of_range"] += 1
+                    continue
+                if is_non_music_title(raw_title):
+                    excluded_counts["non_music_title"] += 1
+                    continue
 
-        if video_id:
-            seen_ids.add(video_id)
+            entry_url = _normalize_entry_url(entry, raw_url)
+            if not is_valid_youtube_url(entry_url):
+                excluded_counts["unavailable"] += 1
+                continue
 
-        normalized_entries.append(
-            {
-                "videoId": video_id,
-                "url": entry_url,
-                "rawTitle": raw_title or title,
-                "title": title,
-                "artistDisplay": artist_display,
-                "durationSec": duration_sec,
-            }
-        )
+            title, artist_display = parse_youtube_title_artist(
+                raw_title,
+                uploader=entry.get("uploader") or entry.get("channel"),
+                artist_meta=entry.get("artist"),
+                track_meta=entry.get("track"),
+            )
+
+            if video_id:
+                seen_ids.add(video_id)
+
+            normalized_entries.append(
+                {
+                    "videoId": video_id,
+                    "url": entry_url,
+                    "rawTitle": raw_title or title,
+                    "title": title,
+                    "artistDisplay": artist_display,
+                    "durationSec": duration_sec,
+                    "playlistTitle": pl_title,
+                    "inferredGenre": inferred_genre,
+                    "inferredLanguage": inferred_lang,
+                }
+            )
+            if len(normalized_entries) >= safe_limit:
+                break
         if len(normalized_entries) >= safe_limit:
             break
 
     if not normalized_entries:
         raise RuntimeError(
-            "Nenhum vídeo disponível foi encontrado neste link ou playlist do YouTube."
+            "Nenhuma música válida foi encontrada neste link ou playlist do YouTube."
         )
 
     return {
         "isPlaylist": bool(is_playlist),
+        "isChannelPlaylists": bool(is_channel_playlists),
         "playlistTitle": playlist_title,
         "totalFound": len(normalized_entries),
+        "excludedPlaylists": excluded_playlists,
+        "excludedCounts": excluded_counts,
         "entries": normalized_entries,
     }
 
@@ -209,10 +351,9 @@ def download_single_audio(raw_url: str, output_path: Path) -> dict[str, Any]:
     stem_target = output_path.with_suffix("")
 
     ydl_opts: dict[str, Any] = {
+        **_base_ydl_opts(),
         "format": "bestaudio/best",
         "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
         "outtmpl": f"{stem_target}.%(ext)s",
         "postprocessors": [
             {
@@ -273,6 +414,8 @@ def main() -> int:
     parser.add_argument("--url", required=True)
     parser.add_argument("--output", required=False)
     parser.add_argument("--list-playlist", action="store_true")
+    parser.add_argument("--filter-music", action="store_true")
+    parser.add_argument("--no-filter-music", action="store_true")
     parser.add_argument("--max-items", type=int, default=100)
     args = parser.parse_args()
 
@@ -281,9 +424,19 @@ def main() -> int:
         print("URL inválida. Informe um link válido do YouTube.", file=sys.stderr)
         return 1
 
+    filter_flag: bool | None = None
+    if args.filter_music:
+        filter_flag = True
+    elif args.no_filter_music:
+        filter_flag = False
+
     try:
         if args.list_playlist:
-            payload = list_playlist_entries(raw_url, max_items=args.max_items)
+            payload = list_playlist_entries(
+                raw_url,
+                max_items=args.max_items,
+                filter_music=filter_flag,
+            )
             print(json.dumps(payload, ensure_ascii=False))
             return 0
 

@@ -53,13 +53,43 @@ export interface YouTubePlaylistEntry {
   title: string;
   artistDisplay: string;
   durationSec: number | null;
+  playlistTitle?: string;
+  inferredGenre?: string;
+  inferredLanguage?: string;
 }
 
 export interface YouTubePlaylistPreview {
   isPlaylist: boolean;
+  isChannelPlaylists?: boolean;
   playlistTitle: string;
   totalFound: number;
+  excludedPlaylists?: string[];
+  excludedCounts?: {
+    unavailable: number;
+    duplicate: number;
+    duration_out_of_range: number;
+    non_music_title: number;
+  };
   entries: YouTubePlaylistEntry[];
+}
+
+export function splitArtistsDisplay(rawArtist: string): string[] {
+  const clean = rawArtist.trim();
+  if (!clean) return [];
+  const parts = clean
+    .split(/\s+(?:feat\.?|ft\.?|x|&|\+)\s+|,\s*/i)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 2 && p.toLowerCase() !== 'artista desconhecido');
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const part of parts) {
+    const key = part.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(part);
+    }
+  }
+  return unique.length > 0 ? unique : [clean];
 }
 
 export interface YouTubeDownloadResult {
@@ -187,6 +217,7 @@ function runDownloaderJson<T>(
 export async function inspectYouTubeSource(
   youtubeUrl: string,
   maxItems = 100,
+  filterNonMusic = true,
 ): Promise<YouTubePlaylistPreview> {
   const cleanUrl = youtubeUrl.trim();
   if (!isValidYouTubeUrl(cleanUrl)) {
@@ -197,12 +228,20 @@ export async function inspectYouTubeSource(
     );
   }
 
-  const safeLimit = Math.max(1, Math.min(200, Math.round(maxItems)));
+  const safeLimit = Math.max(1, Math.min(1000, Math.round(maxItems)));
+  const args = [
+    '--list-playlist',
+    '--url',
+    cleanUrl,
+    '--max-items',
+    String(safeLimit),
+    filterNonMusic ? '--filter-music' : '--no-filter-music',
+  ];
   return runDownloaderJson<YouTubePlaylistPreview>(
-    ['--list-playlist', '--url', cleanUrl, '--max-items', String(safeLimit)],
-    90_000,
+    args,
+    180_000,
     'YOUTUBE_PLAYLIST_TIMEOUT',
-    'Tempo limite atingido ao ler a playlist do YouTube (90s).',
+    'Tempo limite atingido ao ler a playlist do YouTube (180s).',
   );
 }
 

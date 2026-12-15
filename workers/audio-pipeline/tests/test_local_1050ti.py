@@ -17,6 +17,9 @@ from lyrics_verifier import (  # noqa: E402
     verify_and_repair_lyrics,
 )
 from download_youtube_audio import (  # noqa: E402
+    infer_playlist_genre_language,
+    is_non_music_playlist,
+    is_non_music_title,
     is_valid_youtube_url,
     parse_youtube_title_artist,
 )
@@ -507,6 +510,23 @@ class Local1050TiWorkerTests(unittest.TestCase):
         self.assertEqual(len(doc["lines"]), 2)
         self.assertEqual(doc["lines"][0]["startMs"], 2500)
         self.assertEqual(doc["lines"][1]["words"][-1]["endMs"] if "endMs" in doc["lines"][1]["words"][-1] else doc["lines"][1]["words"][-1]["t1"], 9200)
+
+        # Filtro de playlists e titulos nao-musicais
+        self.assertTrue(is_non_music_playlist("Lo-Fi Beats"))
+        self.assertTrue(is_non_music_playlist("Curiosidades"))
+        self.assertTrue(is_non_music_playlist("Fundo"))
+        self.assertTrue(is_non_music_playlist("Beats"))
+        self.assertFalse(is_non_music_playlist("Louvor mano"))
+        self.assertFalse(is_non_music_playlist("lowlife"))
+
+        self.assertTrue(is_non_music_title("[FREE] Lil Peep Type Beat - Purple"))
+        self.assertTrue(is_non_music_title("Musica Relaxante para Estudar 3 Horas"))
+        self.assertTrue(is_non_music_title("Lil peep mix"))
+        self.assertFalse(is_non_music_title("Lil Peep - praying to the sky"))
+
+        self.assertEqual(infer_playlist_genre_language("Louvor mano"), ("Gospel", "pt-BR"))
+        self.assertEqual(infer_playlist_genre_language("lowlife"), ("Emo Rap / Trap", "en-US"))
+        self.assertEqual(infer_playlist_genre_language("150 bpm"), ("Funk", "pt-BR"))
 
 
 if __name__ == "__main__":

@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_ADMIN_PROFILE } from './admin-profile';
+import {
+  type ArtistProfileRecord,
+  getArtistDirectoryService,
+} from './artist-directory';
 import { DomainError } from './bar-service';
+import { normalizeSearchText } from './catalog-search';
 import {
   type ComposerPortalService,
   type ComposerTrackRecord,
+  type TrackArtistCredit,
   getComposerPortalService,
 } from './composer-service';
 import { cancelLocalGpuTrackJob } from './local-gpu-runner';
@@ -16,6 +22,7 @@ import {
   extractYouTubeVideoId,
   inspectYouTubeSource,
   isValidYouTubeUrl,
+  splitArtistsDisplay,
   type YouTubeDownloadResult,
   type YouTubePlaylistEntry,
   type YouTubePlaylistPreview,
@@ -26,6 +33,7 @@ export type YouTubeBatchStatus = 'running' | 'completed' | 'cancelled' | 'interr
 export type YouTubeBatchItemStatus =
   | 'pending'
   | 'downloading'
+  | 'enriching_artist'
   | 'fetching_lyrics'
   | 'processing_gpu'
   | 'done'
@@ -33,6 +41,12 @@ export type YouTubeBatchItemStatus =
   | 'skipped';
 
 export type YouTubeLyricsSource = 'lrclib' | 'lyrics.ovh' | 'whisper-auto' | 'none';
+export type YouTubeArtistSource =
+  | 'local'
+  | 'deezer'
+  | 'wikidata'
+  | 'deezer+wikidata'
+  | 'none';
 
 export interface YouTubeBatchItem {
   index: number;
@@ -41,8 +55,12 @@ export interface YouTubeBatchItem {
   title: string;
   artistDisplay: string;
   durationSec: number | null;
+  playlistTitle?: string;
+  genre?: string;
+  language?: string;
   status: YouTubeBatchItemStatus;
   trackId: string | null;
+  artistSource?: YouTubeArtistSource;
   lyricsSource: YouTubeLyricsSource;
   message: string;
   error: string | null;
@@ -83,13 +101,18 @@ export interface StartYouTubeBatchInput {
   genre?: string;
   language?: string;
   maxItems?: number;
+  filterNonMusic?: boolean;
   skipExisting?: boolean;
   autoProcess?: boolean;
 }
 
 export interface YouTubeBatchServiceDeps {
   composerService: ComposerPortalService;
-  inspectSource: (url: string, maxItems?: number) => Promise<YouTubePlaylistPreview>;
+  inspectSource: (
+    url: string,
+    maxItems?: number,
+    filterNonMusic?: boolean,
+  ) => Promise<YouTubePlaylistPreview>;
   downloadAudio: (
     trackId: string,
     ownerId: string,
@@ -100,6 +123,7 @@ export interface YouTubeBatchServiceDeps {
     artist?: string;
     durationMs?: number | null;
   }) => Promise<LyricsSearchResult>;
+  lookupArtist: (artistName: string) => Promise<ArtistProfileRecord | null>;
   cancelGpuJob: (trackId: string) => boolean;
   stateFilePath: string;
   gpuPollIntervalMs: number;
@@ -117,21 +141,32 @@ export function getDefaultYouTubeBatchStateFilePath(): string {
 }
 
 function findMatchingTrack(
-  entry: Pick<YouTubePlaylistEntry, 'videoId' | 'url'>,
+  entry: Pick<YouTubePlaylistEntry, 'videoId' | 'url' | 'title' | 'artistDisplay'>,
   tracks: readonly ComposerTrackRecord[],
 ): ComposerTrackRecord | null {
   const cleanEntryUrl = entry.url.trim().replace(/\/+$/, '');
   const targetVideoId = entry.videoId.trim() || extractYouTubeVideoId(cleanEntryUrl) || '';
+  const normEntryTitle = normalizeSearchText(entry.title ?? '');
+  const normEntryArtist = normalizeSearchText(entry.artistDisplay ?? '');
 
   for (const track of tracks) {
-    if (!track.sourceUrl) continue;
-    const cleanSource = track.sourceUrl.trim().replace(/\/+$/, '');
-    if (cleanSource === cleanEntryUrl) {
-      return track;
+    if (track.sourceUrl) {
+      const cleanSource = track.sourceUrl.trim().replace(/\/+$/, '');
+      if (cleanSource === cleanEntryUrl) {
+        return track;
+      }
+      if (targetVideoId) {
+        const sourceVideoId = extractYouTubeVideoId(cleanSource);
+        if (sourceVideoId && sourceVideoId === targetVideoId) {
+          return track;
+        }
+      }
     }
-    if (targetVideoId) {
-      const sourceVideoId = extractYouTubeVideoId(cleanSource);
-      if (sourceVideoId && sourceVideoId === targetVideoId) {
+
+    if (normEntryTitle.length >= 2 && normEntryArtist.length >= 2) {
+      const normTrackTitle = normalizeSearchText(track.title);
+      const normTrackArtist = normalizeSearchText(track.artistDisplay);
+      if (normTrackTitle === normEntryTitle && normTrackArtist === normEntryArtist) {
         return track;
       }
     }
@@ -139,10 +174,49 @@ function findMatchingTrack(
   return null;
 }
 
+async function defaultLookupArtist(artistName: string): Promise<ArtistProfileRecord | null> {
+  const clean = artistName.trim();
+  if (clean.length < 2 || clean.toLowerCase() === 'artista desconhecido') {
+    return null;
+  }
+  try {
+    const dir = getArtistDirectoryService();
+    const norm = normalizeSearchText(clean);
+    const localHits = dir.searchLocal(clean, 5);
+    const exactLocal = localHits.find((a) => a.normalizedName === norm);
+    if (exactLocal) {
+      return exactLocal;
+    }
+
+    const onlineHits = await dir.searchOnline(clean, 5);
+    const best =
+      onlineHits.find((a) => a.normalizedName === norm) ??
+      onlineHits[0] ??
+      null;
+    if (best) {
+      dir.upsertArtist({
+        name: best.name,
+        instagramHandle: best.instagramHandle,
+        spotifyUrl: best.spotifyUrl,
+        tiktokUrl: best.tiktokUrl,
+        pictureUrl: best.pictureUrl,
+        genre: best.genre,
+        isOriginal: false,
+      });
+    }
+    return best;
+  } catch {
+    return null;
+  }
+}
+
 export class YouTubeBatchService {
   private readonly deps: YouTubeBatchServiceDeps;
   private readonly batches = new Map<string, YouTubeBatchJob>();
+  private readonly localRunningBatchIds = new Set<string>();
   private readonly cancelledBatches = new Set<string>();
+  private readonly artistCache = new Map<string, ArtistProfileRecord | null>();
+  private lastBatchesMtimeMs = 0;
   private batchChain: Promise<void> = Promise.resolve();
 
   constructor(deps?: Partial<YouTubeBatchServiceDeps>) {
@@ -151,6 +225,7 @@ export class YouTubeBatchService {
       inspectSource: deps?.inspectSource ?? inspectYouTubeSource,
       downloadAudio: deps?.downloadAudio ?? downloadYouTubeAudioToLocalMedia,
       lookupLyrics: deps?.lookupLyrics ?? searchTrackLyrics,
+      lookupArtist: deps?.lookupArtist ?? defaultLookupArtist,
       cancelGpuJob: deps?.cancelGpuJob ?? cancelLocalGpuTrackJob,
       stateFilePath: deps?.stateFilePath ?? getDefaultYouTubeBatchStateFilePath(),
       gpuPollIntervalMs: deps?.gpuPollIntervalMs ?? 1_000,
@@ -159,7 +234,7 @@ export class YouTubeBatchService {
     this.loadPersistedBatches();
   }
 
-  private loadPersistedBatches(): void {
+  private loadPersistedBatches(allowRunningExternal = false): void {
     try {
       if (!existsSync(this.deps.stateFilePath)) return;
       const raw = readFileSync(this.deps.stateFilePath, 'utf8');
@@ -169,7 +244,8 @@ export class YouTubeBatchService {
 
       const nowIso = new Date().toISOString();
       for (const batch of parsed.batches.slice(0, MAX_PERSISTED_BATCHES)) {
-        if (batch.status === 'running') {
+        if (this.localRunningBatchIds.has(batch.id)) continue;
+        if (!allowRunningExternal && batch.status === 'running') {
           batch.status = 'interrupted';
           batch.finishedAt = nowIso;
           batch.updatedAt = nowIso;
@@ -177,6 +253,7 @@ export class YouTubeBatchService {
             if (
               item.status === 'pending' ||
               item.status === 'downloading' ||
+              item.status === 'enriching_artist' ||
               item.status === 'fetching_lyrics' ||
               item.status === 'processing_gpu'
             ) {
@@ -189,14 +266,29 @@ export class YouTubeBatchService {
         }
         this.batches.set(batch.id, batch);
       }
+      this.lastBatchesMtimeMs = statSync(this.deps.stateFilePath).mtimeMs;
     } catch {
       // Ignora arquivo corrompido para não travar inicialização
     }
   }
 
+  private syncBatchesFromDiskIfChanged(): void {
+    try {
+      if (!existsSync(this.deps.stateFilePath)) return;
+      const mtime = statSync(this.deps.stateFilePath).mtimeMs;
+      if (mtime > this.lastBatchesMtimeMs) {
+        this.loadPersistedBatches(true);
+      }
+    } catch {
+      // Ignora leitura concorrente transitória
+    }
+  }
+
   private persistBatches(): void {
     try {
-      const sorted = this.listBatches().slice(0, MAX_PERSISTED_BATCHES);
+      const sorted = Array.from(this.batches.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, MAX_PERSISTED_BATCHES);
       const dir = path.dirname(this.deps.stateFilePath);
       mkdirSync(dir, { recursive: true });
       const tmpPath = `${this.deps.stateFilePath}.tmp`;
@@ -206,12 +298,16 @@ export class YouTubeBatchService {
         'utf8',
       );
       renameSync(tmpPath, this.deps.stateFilePath);
+      if (existsSync(this.deps.stateFilePath)) {
+        this.lastBatchesMtimeMs = statSync(this.deps.stateFilePath).mtimeMs;
+      }
     } catch {
       // Não derruba processamento em lote caso gravação em disco falhe
     }
   }
 
   listBatches(): YouTubeBatchJob[] {
+    this.syncBatchesFromDiskIfChanged();
     return Array.from(this.batches.values())
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map((b) => ({
@@ -221,6 +317,7 @@ export class YouTubeBatchService {
   }
 
   getBatch(batchId: string): YouTubeBatchJob {
+    this.syncBatchesFromDiskIfChanged();
     const found = this.batches.get(batchId);
     if (!found) {
       throw new DomainError('Lote de importação não encontrado.', 404, 'BATCH_NOT_FOUND');
@@ -234,17 +331,18 @@ export class YouTubeBatchService {
   async previewSource(
     rawUrl: string,
     maxItems = 50,
+    filterNonMusic = true,
   ): Promise<YouTubePlaylistPreviewWithStatus> {
     const cleanUrl = rawUrl.trim();
     if (!isValidYouTubeUrl(cleanUrl)) {
       throw new DomainError(
-        'Link inválido. Cole uma URL de vídeo ou playlist do YouTube.',
+        'Link inválido. Cole uma URL de vídeo, playlist ou perfil (/playlists) do YouTube.',
         400,
         'INVALID_YOUTUBE_URL',
       );
     }
 
-    const preview = await this.deps.inspectSource(cleanUrl, maxItems);
+    const preview = await this.deps.inspectSource(cleanUrl, maxItems, filterNonMusic);
     const existingTracks = this.deps.composerService.listTracks();
 
     let newCount = 0;
@@ -274,13 +372,14 @@ export class YouTubeBatchService {
 
   async startBatch(input: StartYouTubeBatchInput): Promise<YouTubeBatchJob> {
     const cleanUrl = input.url.trim();
-    const maxItems = Math.max(1, Math.min(200, Math.round(input.maxItems ?? 50)));
+    const maxItems = Math.max(1, Math.min(1000, Math.round(input.maxItems ?? 50)));
+    const filterNonMusic = input.filterNonMusic ?? true;
     const skipExisting = input.skipExisting ?? true;
     const autoProcess = input.autoProcess ?? true;
     const genre = (input.genre ?? 'Repertório').trim() || 'Repertório';
     const language = (input.language ?? 'auto').trim() || 'auto';
 
-    const preview = await this.deps.inspectSource(cleanUrl, maxItems);
+    const preview = await this.deps.inspectSource(cleanUrl, maxItems, filterNonMusic);
     const nowIso = new Date().toISOString();
     const batchId = randomUUID();
 
@@ -305,8 +404,18 @@ export class YouTubeBatchService {
         title: entry.title,
         artistDisplay: entry.artistDisplay,
         durationSec: entry.durationSec,
+        playlistTitle: entry.playlistTitle,
+        genre:
+          genre === 'Repertório' && entry.inferredGenre && entry.inferredGenre !== 'Repertório'
+            ? entry.inferredGenre
+            : genre,
+        language:
+          language === 'auto' && entry.inferredLanguage && entry.inferredLanguage !== 'auto'
+            ? entry.inferredLanguage
+            : language,
         status: 'pending',
         trackId: null,
+        artistSource: 'none',
         lyricsSource: 'none',
         message: 'Aguardando na fila do lote...',
         error: null,
@@ -314,6 +423,7 @@ export class YouTubeBatchService {
       })),
     };
 
+    this.localRunningBatchIds.add(batchId);
     this.batches.set(batchId, batch);
     this.persistBatches();
 
@@ -392,6 +502,66 @@ export class YouTubeBatchService {
     }
   }
 
+  private async enrichArtistsForDisplay(
+    rawArtistDisplay: string,
+  ): Promise<{
+    credits: TrackArtistCredit[];
+    source: YouTubeArtistSource;
+    primaryInstagramHandle: string;
+    primarySpotifyUrl: string | undefined;
+    primaryTiktokUrl: string | undefined;
+  }> {
+    const names = splitArtistsDisplay(rawArtistDisplay);
+    const credits: TrackArtistCredit[] = [];
+    let bestSource: YouTubeArtistSource = 'none';
+    let primaryInstagramHandle = '';
+    let primarySpotifyUrl: string | undefined;
+    let primaryTiktokUrl: string | undefined;
+
+    for (const name of names) {
+      const cacheKey = normalizeSearchText(name);
+      let hit: ArtistProfileRecord | null;
+      if (this.artistCache.has(cacheKey)) {
+        hit = this.artistCache.get(cacheKey) ?? null;
+      } else {
+        hit = await this.deps.lookupArtist(name);
+        this.artistCache.set(cacheKey, hit);
+      }
+
+      if (hit) {
+        if (bestSource === 'none') {
+          bestSource = hit.source;
+        }
+        if (!primaryInstagramHandle && hit.instagramHandle) {
+          primaryInstagramHandle = hit.instagramHandle;
+        }
+        if (!primarySpotifyUrl && hit.spotifyUrl) {
+          primarySpotifyUrl = hit.spotifyUrl;
+        }
+        if (!primaryTiktokUrl && hit.tiktokUrl) {
+          primaryTiktokUrl = hit.tiktokUrl;
+        }
+        credits.push({
+          name: hit.name || name,
+          instagramHandle: hit.instagramHandle || undefined,
+          spotifyUrl: hit.spotifyUrl || undefined,
+          tiktokUrl: hit.tiktokUrl || undefined,
+          pictureUrl: hit.pictureUrl || undefined,
+        });
+      } else {
+        credits.push({ name });
+      }
+    }
+
+    return {
+      credits: credits.length > 0 ? credits : [{ name: rawArtistDisplay }],
+      source: bestSource,
+      primaryInstagramHandle,
+      primarySpotifyUrl,
+      primaryTiktokUrl,
+    };
+  }
+
   private async processBatch(batchId: string): Promise<void> {
     const batch = this.batches.get(batchId);
     if (!batch) return;
@@ -438,12 +608,14 @@ export class YouTubeBatchService {
           this.persistBatches();
 
           const ownerId = DEFAULT_ADMIN_PROFILE.handle;
+          const itemGenre = item.genre || batch.genre;
+          const itemLanguage = item.language || batch.language;
           const draft = this.deps.composerService.createTrackDraft(
             ownerId,
             {
               title: item.title,
               artistDisplay: item.artistDisplay,
-              genre: batch.genre,
+              genre: itemGenre,
               rawLyricsText: '',
               hasSeparateInstrumental: false,
               uploadFilename: 'youtube.mp3',
@@ -454,11 +626,13 @@ export class YouTubeBatchService {
                 rightsSource: 'bar_repertoire',
                 uploadedBy: ownerId,
                 authorizedAt: new Date().toISOString(),
-                notes: 'Importado em lote via YouTube para revisão no estúdio',
+                notes: item.playlistTitle
+                  ? `Importado da playlist "${item.playlistTitle}" (YouTube) para revisão`
+                  : 'Importado em lote via YouTube para revisão no estúdio',
               },
             },
             '',
-            batch.language,
+            itemLanguage,
             undefined,
             [{ name: item.artistDisplay }],
             item.url,
@@ -473,10 +647,23 @@ export class YouTubeBatchService {
             item.durationSec = Math.round(dl.durationMs / 1000);
           }
 
+          item.status = 'enriching_artist';
+          item.message = 'Identificando artista e redes (Deezer + Wikidata)...';
+          item.updatedAt = new Date().toISOString();
+          batch.updatedAt = item.updatedAt;
+
+          const enrichedArtist = await this.enrichArtistsForDisplay(dl.artistDisplay);
+          item.artistSource = enrichedArtist.source;
+
           this.deps.composerService.updateTrackMetadata(createdTrackId, {
             title: dl.title,
             artistDisplay: dl.artistDisplay,
-            artists: [{ name: dl.artistDisplay }],
+            artists: enrichedArtist.credits,
+            composerHandle: enrichedArtist.primaryInstagramHandle,
+            spotifyUrl: enrichedArtist.primarySpotifyUrl ?? null,
+            tiktokUrl: enrichedArtist.primaryTiktokUrl ?? null,
+            genre: itemGenre,
+            language: itemLanguage,
             durationMs: dl.durationMs,
             sourceUrl: dl.sourceUrl || item.url,
           });
@@ -543,8 +730,8 @@ export class YouTubeBatchService {
             allowAutoTranscribe: true,
             title: dl.title,
             artistDisplay: dl.artistDisplay,
-            genre: batch.genre,
-            language: batch.language,
+            genre: itemGenre,
+            language: itemLanguage,
             isOriginal: false,
           });
 
@@ -602,6 +789,7 @@ export class YouTubeBatchService {
             : 'completed';
       }
     } finally {
+      this.localRunningBatchIds.delete(batchId);
       this.cancelledBatches.delete(batchId);
       const endIso = new Date().toISOString();
       batch.finishedAt = endIso;
