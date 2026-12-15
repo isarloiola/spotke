@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ArtistDirectoryService,
+  getArtistDirectoryService,
   normalizeInstagramHandle,
 } from '../lib/artist-directory';
 import { BarOperationsService, getBarOperationsService } from '../lib/bar-service';
@@ -246,11 +247,102 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
     expect(updated.lyrics).toEqual(syncedBefore);
 
     const directory = new ArtistDirectoryService({ persistToDisk: false });
+    expect(directory.searchLocal('')).toHaveLength(0);
     expect(normalizeInstagramHandle('moradaoficial')).toBe('@moradaoficial');
     expect(normalizeInstagramHandle('https://instagram.com/moradaoficial/')).toBe('@moradaoficial');
+    directory.upsertArtist({
+      name: 'MORADA',
+      instagramHandle: '@moradaoficial',
+      genre: 'Gospel / Worship',
+      isOriginal: false,
+    });
     const found = directory.searchLocal('morada');
     expect(found.some((a) => a.name === 'MORADA' && a.instagramHandle === '@moradaoficial')).toBe(
       true,
+    );
+  });
+
+  it('prioriza correspondência exata na busca online (Deezer + Wikidata) para artistas como Lil Peep', async () => {
+    const directory = new ArtistDirectoryService({ persistToDisk: false });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('api.deezer.com/search/artist')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 999999,
+                name: 'Lil Tracy',
+                picture_medium: 'https://cdn.example/tracy.jpg',
+              },
+              {
+                id: 11420468,
+                name: 'Lil Peep',
+                picture_medium: 'https://cdn.example/lilpeep.jpg',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('list=search')) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              search: [{ title: 'Q106518999' }, { title: 'Q29388200' }],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('wbgetentities')) {
+        return new Response(
+          JSON.stringify({
+            entities: {
+              Q106518999: {
+                id: 'Q106518999',
+                labels: { en: { value: 'Schemaposse' } },
+                claims: {
+                  P1902: [{ mainsnak: { datavalue: { value: '2Kk2TenwUmZpirSN1QF5Sw' } } }],
+                },
+              },
+              Q29388200: {
+                id: 'Q29388200',
+                labels: { en: { value: 'Lil Peep' } },
+                claims: {
+                  P2003: [{ mainsnak: { datavalue: { value: 'lilpeep' } } }],
+                  P1902: [{ mainsnak: { datavalue: { value: '2kCcBybjl3SAtIcwdWpUe3' } } }],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    try {
+      const results = await directory.searchOnline('lil peep', 6);
+      expect(results.length).toBeGreaterThanOrEqual(2);
+      expect(results[0]).toMatchObject({
+        name: 'Lil Peep',
+        instagramHandle: '@lilpeep',
+        spotifyUrl: 'https://open.spotify.com/artist/2kCcBybjl3SAtIcwdWpUe3',
+        pictureUrl: 'https://cdn.example/lilpeep.jpg',
+        source: 'deezer+wikidata',
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('inicia ComposerPortalService sem músicas fictícias pré-carregadas', () => {
+    const composerService = new ComposerPortalService();
+    const list = composerService.listTracks();
+    expect(list).toHaveLength(0);
+    expect(list.some((t) => /João da Viola|Moda da Varanda/i.test(`${t.title} ${t.artistDisplay}`))).toBe(
+      false,
     );
   });
 
@@ -380,12 +472,20 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
         Buffer.from('FAKE_MP3'),
       );
 
-      const service = new ComposerPortalService({
-        persistToDisk: true,
-        stateFilePath,
-        mediaRoot,
-        barService: new BarOperationsService(),
-      });
+      const service = (() => {
+        getArtistDirectoryService().upsertArtist({
+          name: 'MORADA',
+          instagramHandle: '@moradaoficial',
+          genre: 'Gospel / Worship',
+          isOriginal: false,
+        });
+        return new ComposerPortalService({
+          persistToDisk: true,
+          stateFilePath,
+          mediaRoot,
+          barService: new BarOperationsService(),
+        });
+      })();
 
       const list = service.listTracks();
       expect(list.some((t) => t.id === recoveredId)).toBe(true);

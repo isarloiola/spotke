@@ -62,86 +62,32 @@ export class ArtistDirectoryService {
   }
 
   private loadOrSeed(): void {
-    if (this.persistToDisk && existsSync(this.storageFile)) {
-      try {
-        const raw = readFileSync(this.storageFile, 'utf8');
-        const parsed = JSON.parse(raw) as unknown;
-        if (Array.isArray(parsed)) {
-          for (const item of parsed) {
-            if (item && typeof item === 'object' && typeof (item as ArtistProfileRecord).name === 'string') {
-              const rec = item as ArtistProfileRecord;
-              const norm = normalizeSearchText(rec.name);
-              if (norm) {
-                this.artists.set(norm, {
-                  ...rec,
-                  normalizedName: norm,
-                  instagramHandle: normalizeInstagramHandle(rec.instagramHandle),
-                  source: 'local',
-                });
-              }
+    if (!this.persistToDisk || !existsSync(this.storageFile)) {
+      return;
+    }
+
+    try {
+      const raw = readFileSync(this.storageFile, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item === 'object' && typeof (item as ArtistProfileRecord).name === 'string') {
+            const rec = item as ArtistProfileRecord;
+            const norm = normalizeSearchText(rec.name);
+            if (norm) {
+              this.artists.set(norm, {
+                ...rec,
+                normalizedName: norm,
+                instagramHandle: normalizeInstagramHandle(rec.instagramHandle),
+                source: 'local',
+              });
             }
           }
-          if (this.artists.size > 0) return;
         }
-      } catch {
-        // Cai para seed padrão caso o arquivo esteja corrompido
       }
+    } catch {
+      // Inicia vazio caso o arquivo esteja corrompido
     }
-
-    const nowIso = new Date().toISOString();
-    const starterArtists: Array<Omit<ArtistProfileRecord, 'normalizedName' | 'updatedAt' | 'source'>> = [
-      {
-        id: 'artist-seed-joao',
-        name: 'João da Viola',
-        instagramHandle: '@joaodaviola',
-        spotifyUrl: '',
-        tiktokUrl: '',
-        genre: 'Sertanejo / Modão',
-        pictureUrl: '',
-        isOriginal: true,
-      },
-      {
-        id: 'artist-seed-marina',
-        name: 'Marina Ribeiro',
-        instagramHandle: '@marinaribeiro',
-        spotifyUrl: '',
-        tiktokUrl: '',
-        genre: 'Pagode / Samba',
-        pictureUrl: '',
-        isOriginal: true,
-      },
-      {
-        id: 'artist-seed-estrada',
-        name: 'Banda Estrada Real',
-        instagramHandle: '@bandaestradareal',
-        spotifyUrl: '',
-        tiktokUrl: '',
-        genre: 'Pop Rock / MPB',
-        pictureUrl: '',
-        isOriginal: true,
-      },
-      {
-        id: 'artist-seed-morada',
-        name: 'MORADA',
-        instagramHandle: '@moradaoficial',
-        spotifyUrl: '',
-        tiktokUrl: '',
-        genre: 'Gospel / Worship',
-        pictureUrl: '',
-        isOriginal: false,
-      },
-    ];
-
-    for (const entry of starterArtists) {
-      const norm = normalizeSearchText(entry.name);
-      this.artists.set(norm, {
-        ...entry,
-        normalizedName: norm,
-        source: 'local',
-        updatedAt: nowIso,
-      });
-    }
-    this.saveToDisk();
   }
 
   private saveToDisk(): void {
@@ -268,20 +214,41 @@ export class ArtistDirectoryService {
 
   private async fetchWikidataArtists(query: string): Promise<ArtistProfileRecord[]> {
     try {
+      const headers = { 'User-Agent': 'Spotke/0.1 (https://spotke.com.br)' };
       const searchUrl = `https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
         `${query} haswbstatement:P1902`,
       )}&format=json&srlimit=5`;
       const searchRes = await fetch(searchUrl, {
-        headers: { 'User-Agent': 'Spotke/0.1 (https://spotke.com.br)' },
+        headers,
         signal: AbortSignal.timeout(4500),
       });
-      if (!searchRes.ok) return [];
-      const searchData = (await searchRes.json()) as {
-        query?: { search?: Array<{ title?: string }> };
-      };
-      const qIds = (searchData.query?.search ?? [])
-        .map((s) => s.title?.trim())
-        .filter((id): id is string => Boolean(id && /^Q\d+$/.test(id)));
+      let qIds: string[] = [];
+      if (searchRes.ok) {
+        const searchData = (await searchRes.json()) as {
+          query?: { search?: Array<{ title?: string }> };
+        };
+        qIds = (searchData.query?.search ?? [])
+          .map((s) => s.title?.trim())
+          .filter((id): id is string => Boolean(id && /^Q\d+$/.test(id)));
+      }
+
+      if (qIds.length === 0) {
+        const fallbackUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(
+          query,
+        )}&language=pt&limit=5&format=json`;
+        const fallbackRes = await fetch(fallbackUrl, {
+          headers,
+          signal: AbortSignal.timeout(4500),
+        });
+        if (fallbackRes.ok) {
+          const fallbackData = (await fallbackRes.json()) as {
+            search?: Array<{ id?: string }>;
+          };
+          qIds = (fallbackData.search ?? [])
+            .map((s) => s.id?.trim())
+            .filter((id): id is string => Boolean(id && /^Q\d+$/.test(id)));
+        }
+      }
 
       if (qIds.length === 0) return [];
 
@@ -289,7 +256,7 @@ export class ArtistDirectoryService {
         '|',
       )}&props=labels|descriptions|claims&languages=pt|en&format=json`;
       const entRes = await fetch(entUrl, {
-        headers: { 'User-Agent': 'Spotke/0.1 (https://spotke.com.br)' },
+        headers,
         signal: AbortSignal.timeout(4500),
       });
       if (!entRes.ok) return [];
@@ -332,6 +299,7 @@ export class ArtistDirectoryService {
         const igRaw = readClaimStr(entity.claims, 'P2003');
         const spotifyId = readClaimStr(entity.claims, 'P1902');
         const tiktokRaw = readClaimStr(entity.claims, 'P7085');
+        if (!igRaw && !spotifyId && !tiktokRaw) continue;
 
         out.push({
           id: `wikidata-${qId}`,
@@ -356,6 +324,7 @@ export class ArtistDirectoryService {
   async searchOnline(query: string, limit = 6): Promise<ArtistProfileRecord[]> {
     const cleanQuery = query.trim();
     if (cleanQuery.length < 2) return [];
+    const normQuery = normalizeSearchText(cleanQuery);
 
     const [deezerHits, wikiHits] = await Promise.all([
       this.fetchDeezerArtists(cleanQuery, limit),
@@ -382,7 +351,23 @@ export class ArtistDirectoryService {
       }
     }
 
-    return Array.from(merged.values()).slice(0, Math.max(1, limit));
+    const sourceRank: Record<ArtistProfileRecord['source'], number> = {
+      local: 4,
+      'deezer+wikidata': 3,
+      deezer: 2,
+      wikidata: 1,
+    };
+
+    const scoreMatch = (artist: ArtistProfileRecord): number => {
+      const exactBonus = artist.normalizedName === normQuery ? 1000 : 0;
+      const prefixBonus = artist.normalizedName.startsWith(normQuery) ? 500 : 0;
+      const containsBonus = artist.normalizedName.includes(normQuery) ? 200 : 0;
+      return exactBonus + prefixBonus + containsBonus + (sourceRank[artist.source] ?? 0) * 10;
+    };
+
+    return Array.from(merged.values())
+      .sort((a, b) => scoreMatch(b) - scoreMatch(a))
+      .slice(0, Math.max(1, limit));
   }
 }
 

@@ -82,6 +82,18 @@ type SupportedAudioMime =
   | 'audio/aac'
   | 'audio/ogg';
 
+const QUICK_GENRES = [
+  'Pop',
+  'Rap / Trap',
+  'Rock',
+  'Sertanejo',
+  'Pagode / Samba',
+  'MPB',
+  'Gospel / Worship',
+  'Eletrônica',
+  'Funk',
+] as const;
+
 function inferAudioContentType(file: File | null): SupportedAudioMime {
   if (!file) return 'audio/wav';
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
@@ -102,8 +114,30 @@ function inferAudioContentType(file: File | null): SupportedAudioMime {
   return 'audio/wav';
 }
 
-function cleanTitleFromFilename(name: string): string {
-  return name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+function parseAudioFilename(name: string): { artist: string | null; title: string } {
+  const cleaned = name
+    .replace(/\.[^.]+$/, '')
+    .replace(/downloaded[_\s-]+by[_\s-]+.+$/i, '')
+    .replace(
+      /[[(]?(?:clipe\s+oficial|official\s+music\s+video|official\s+video|official\s+audio|lyric\s+video|audio\s+oficial)[\])]?/gi,
+      ' ',
+    )
+    .replace(/_+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const dashMatch = /^(.+?)\s+[-–—]\s+(.+)$/.exec(cleaned);
+  if (dashMatch && dashMatch[1] && dashMatch[2]) {
+    return {
+      artist: dashMatch[1].trim(),
+      title: dashMatch[2].trim(),
+    };
+  }
+
+  return {
+    artist: null,
+    title: cleaned.replace(/[-–—]+/g, ' ').replace(/\s+/g, ' ').trim(),
+  };
 }
 
 interface SplitRow {
@@ -112,18 +146,24 @@ interface SplitRow {
 }
 
 const STATUS_LABELS: Record<string, { label: string; color: string }> = {
-  draft: { label: 'Rascunho', color: 'bg-zinc-800 text-zinc-300' },
-  processing: { label: 'Processando IA', color: 'bg-sky-500/20 text-sky-300' },
+  draft: { label: 'Rascunho', color: 'bg-zinc-800 text-zinc-300 border border-zinc-700' },
+  processing: {
+    label: 'Processando IA',
+    color: 'bg-sky-500/20 text-sky-300 border border-sky-500/30',
+  },
   blocked_copyright: {
     label: 'Bloqueada — Copyright',
-    color: 'bg-rose-500/20 text-rose-300',
+    color: 'bg-rose-500/20 text-rose-300 border border-rose-500/30',
   },
   ready_for_review: {
     label: 'Pronta para Revisão',
-    color: 'bg-amber-500/20 text-amber-300',
+    color: 'bg-amber-500/15 text-amber-300 border border-amber-500/30',
   },
-  published: { label: 'Publicada nos Bares', color: 'bg-emerald-500/20 text-emerald-300' },
-  archived: { label: 'Arquivada', color: 'bg-zinc-800 text-zinc-400' },
+  published: {
+    label: 'Publicada nos Bares',
+    color: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30',
+  },
+  archived: { label: 'Arquivada', color: 'bg-zinc-800 text-zinc-400 border border-zinc-700' },
 };
 
 async function computeSha256Hex(text: string): Promise<string> {
@@ -136,27 +176,32 @@ async function computeSha256Hex(text: string): Promise<string> {
 
 export function ComposerPortalClient() {
   const [tracks, setTracks] = useState<ComposerTrackView[]>([]);
+  const [catalogFilter, setCatalogFilter] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'upload' | 'review' | 'publish'>('review');
+  const [activeTab, setActiveTab] = useState<'upload' | 'review' | 'publish'>('upload');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Estado do formulário de Upload
+  // Estado do formulário de Upload (sem pré-carregamentos fictícios)
   const [title, setTitle] = useState('');
-  const [artistDisplay, setArtistDisplay] = useState('João da Viola');
-  const [composerHandle, setComposerHandle] = useState('@joaodaviola');
-  const [genre, setGenre] = useState('Sertanejo / Modão');
+  const [artistDisplay, setArtistDisplay] = useState('');
+  const [composerHandle, setComposerHandle] = useState('');
+  const [genre, setGenre] = useState('');
   const [uploadLanguage, setUploadLanguage] = useState<'auto' | 'pt-BR' | 'en-US' | 'es-ES'>(
     'auto',
   );
+  const [uploadSpotifyUrl, setUploadSpotifyUrl] = useState('');
+  const [uploadTiktokUrl, setUploadTiktokUrl] = useState('');
+  const [uploadArtistPicture, setUploadArtistPicture] = useState('');
   const [uploadIsOriginal, setUploadIsOriginal] = useState(true);
   const [uploadRightsSource, setUploadRightsSource] = useState<'artist_owner' | 'bar_repertoire'>(
     'artist_owner',
   );
-  const [uploadOriginBy, setUploadOriginBy] = useState('Isar Loiola');
+  const [uploadOriginBy, setUploadOriginBy] = useState('');
   const [uploadOriginNotes, setUploadOriginNotes] = useState('');
   const [draftLyricsInput, setDraftLyricsInput] = useState('');
   const [startingDraftProcess, setStartingDraftProcess] = useState(false);
   const draftLyricsInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
   const [rawLyricsText, setRawLyricsText] = useState('');
   const [hasSeparateInstrumental, setHasSeparateInstrumental] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -180,17 +225,16 @@ export function ComposerPortalClient() {
   const [editIsOriginal, setEditIsOriginal] = useState(true);
   const [editSpotifyUrl, setEditSpotifyUrl] = useState('');
   const [editTiktokUrl, setEditTiktokUrl] = useState('');
+  const [editArtistPicture, setEditArtistPicture] = useState('');
   const [savingMetadata, setSavingMetadata] = useState(false);
   const prevSelectedTrackIdRef = useRef<string | null>(null);
 
   // Estado de splits, origem/autorização & contrato digital
-  const [splits, setSplits] = useState<SplitRow[]>([
-    { recipient: '11111111-1111-4111-8111-111111111111', percentage: 100 },
-  ]);
+  const [splits, setSplits] = useState<SplitRow[]>([{ recipient: '', percentage: 100 }]);
   const [publishRightsSource, setPublishRightsSource] = useState<'artist_owner' | 'bar_repertoire'>(
     'artist_owner',
   );
-  const [publishOriginBy, setPublishOriginBy] = useState('Isar Loiola');
+  const [publishOriginBy, setPublishOriginBy] = useState('');
   const [publishOriginNotes, setPublishOriginNotes] = useState('');
   const [ecadAffiliated, setEcadAffiliated] = useState(false);
   const [oneStopConfirmed, setOneStopConfirmed] = useState(false);
@@ -209,8 +253,14 @@ export function ComposerPortalClient() {
       if (requestedId && data.tracks.some((t) => t.id === requestedId)) {
         setSelectedId((cur) => cur ?? requestedId);
       } else if (!selectedId && data.tracks[0]) {
-        setSelectedId(data.tracks[0].id);
-        setDraftLyrics(data.tracks[0].lyrics);
+        const first = data.tracks[0];
+        setSelectedId(first.id);
+        setDraftLyrics(first.lyrics);
+        if (first.status !== 'draft' || first.lyrics) {
+          setActiveTab('review');
+        }
+      } else if (data.tracks.length === 0) {
+        setActiveTab('upload');
       }
     }
   }, [selectedId]);
@@ -235,6 +285,26 @@ export function ComposerPortalClient() {
   const selectedTrack = useMemo(
     () => tracks.find((t) => t.id === selectedId) ?? null,
     [tracks, selectedId],
+  );
+
+  const filteredTracks = useMemo(() => {
+    const q = catalogFilter.trim().toLowerCase();
+    if (!q) return tracks;
+    return tracks.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.artistDisplay.toLowerCase().includes(q) ||
+        t.genre.toLowerCase().includes(q),
+    );
+  }, [tracks, catalogFilter]);
+
+  const rawLyricsLineCount = useMemo(
+    () =>
+      rawLyricsText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean).length,
+    [rawLyricsText],
   );
 
   useEffect(() => {
@@ -262,13 +332,14 @@ export function ComposerPortalClient() {
       setEditIsOriginal(selectedTrack.isOriginal ?? true);
       setEditSpotifyUrl(selectedTrack.socialLinks?.spotify ?? '');
       setEditTiktokUrl(selectedTrack.socialLinks?.tiktok ?? '');
+      setEditArtistPicture('');
       if (selectedTrack.origin) {
         setPublishRightsSource(selectedTrack.origin.rightsSource);
         setPublishOriginBy(selectedTrack.origin.uploadedBy);
         setPublishOriginNotes(selectedTrack.origin.notes ?? '');
       } else {
         setPublishRightsSource(selectedTrack.isOriginal === false ? 'bar_repertoire' : 'artist_owner');
-        setPublishOriginBy(selectedTrack.artistDisplay || 'Isar Loiola');
+        setPublishOriginBy(selectedTrack.artistDisplay || '');
         setPublishOriginNotes('');
       }
     }
@@ -355,22 +426,87 @@ export function ComposerPortalClient() {
     };
   }, [processingTrackId, loadTracks]);
 
+  const startNewUploadForm = () => {
+    setSelectedId(null);
+    setTitle('');
+    setArtistDisplay('');
+    setComposerHandle('');
+    setGenre('');
+    setUploadSpotifyUrl('');
+    setUploadTiktokUrl('');
+    setUploadArtistPicture('');
+    setUploadIsOriginal(true);
+    setUploadRightsSource('artist_owner');
+    setUploadOriginBy('');
+    setUploadOriginNotes('');
+    setRawLyricsText('');
+    setSelectedFile(null);
+    setInstrumentalFile(null);
+    setHasSeparateInstrumental(false);
+    setActiveTab('upload');
+    setFeedback(null);
+  };
+
   const handleSelectAudioFile = (file: File | null) => {
     setSelectedFile(file);
-    if (file && !title.trim()) {
-      setTitle(cleanTitleFromFilename(file.name));
+    if (!file) {
+      if (audioInputRef.current) {
+        audioInputRef.current.value = '';
+      }
+      return;
     }
+    const parsed = parseAudioFilename(file.name);
+    if (!title.trim() && parsed.title) {
+      setTitle(parsed.title);
+    }
+    if (!artistDisplay.trim() && parsed.artist) {
+      setArtistDisplay(parsed.artist);
+    }
+  };
+
+  const handleSelectUploadArtist = (artist: ArtistSuggestion) => {
+    setArtistDisplay(artist.name);
+    setComposerHandle(artist.instagramHandle || '');
+    setUploadSpotifyUrl(artist.spotifyUrl || '');
+    setUploadTiktokUrl(artist.tiktokUrl || '');
+    setUploadArtistPicture(artist.pictureUrl || '');
+    if (artist.genre) {
+      setGenre(artist.genre);
+    }
+    setUploadIsOriginal(artist.isOriginal);
+    setUploadRightsSource(artist.isOriginal ? 'artist_owner' : 'bar_repertoire');
+  };
+
+  const handleSelectEditArtist = (artist: ArtistSuggestion) => {
+    setEditArtist(artist.name);
+    setEditHandle(artist.instagramHandle || '');
+    setEditSpotifyUrl(artist.spotifyUrl || '');
+    setEditTiktokUrl(artist.tiktokUrl || '');
+    setEditArtistPicture(artist.pictureUrl || '');
+    if (artist.genre) {
+      setEditGenre(artist.genre);
+    }
+    setEditIsOriginal(artist.isOriginal);
   };
 
   const handleUploadAndProcess = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+
+    if (!selectedFile) {
+      setFeedback({
+        type: 'err',
+        text: 'Selecione o arquivo de áudio (MP3, WAV, FLAC, M4A ou OGG) antes de enviar.',
+      });
+      return;
+    }
+
     setUploading(true);
 
     try {
-      const filename = selectedFile?.name || 'guia-demo.wav';
+      const filename = selectedFile.name;
       const contentType = inferAudioContentType(selectedFile);
-      const sizeBytes = selectedFile?.size || 4_200_000;
+      const sizeBytes = selectedFile.size;
       const instContentType = instrumentalFile
         ? inferAudioContentType(instrumentalFile)
         : undefined;
@@ -379,11 +515,13 @@ export function ComposerPortalClient() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title,
-          artistDisplay,
-          composerHandle,
-          genre,
+          title: title.trim(),
+          artistDisplay: artistDisplay.trim(),
+          composerHandle: composerHandle.trim(),
+          genre: genre.trim(),
           language: uploadLanguage,
+          spotifyUrl: uploadSpotifyUrl.trim() || null,
+          tiktokUrl: uploadTiktokUrl.trim() || null,
           isOriginal: uploadIsOriginal,
           rawLyricsText,
           uploadFilename: filename,
@@ -395,7 +533,7 @@ export function ComposerPortalClient() {
           providedInstrumentalContentType:
             hasSeparateInstrumental && instrumentalFile ? instContentType : undefined,
           origin: {
-            uploadedBy: uploadOriginBy.trim() || artistDisplay.trim() || 'Estúdio Local',
+            uploadedBy: uploadOriginBy.trim() || artistDisplay.trim(),
             rightsSource: uploadRightsSource,
             authorizedAt: new Date().toISOString(),
             notes: uploadOriginNotes.trim() || undefined,
@@ -413,18 +551,20 @@ export function ComposerPortalClient() {
       if (!createRes.ok || !created.track || !created.upload) {
         setFeedback({
           type: 'err',
-          text: created.error?.message ?? 'Não foi possível criar o rascunho.',
+          text: created.error?.message ?? 'Não foi possível criar o cadastro da música.',
         });
         return;
       }
 
-      // Envia arquivo principal para disco/R2
-      const filePayload = selectedFile ?? new Blob(['RIFF-demo'], { type: contentType });
-      await fetch(created.upload.uploadUrl, {
+      const uploadPutRes = await fetch(created.upload.uploadUrl, {
         method: 'PUT',
         headers: { 'Content-Type': contentType },
-        body: filePayload,
+        body: selectedFile,
       });
+      if (!uploadPutRes.ok) {
+        setFeedback({ type: 'err', text: 'Falha ao gravar o arquivo de áudio no estúdio.' });
+        return;
+      }
 
       if (hasSeparateInstrumental && instrumentalFile && created.instrumentalUpload) {
         await fetch(created.instrumentalUpload.uploadUrl, {
@@ -434,7 +574,6 @@ export function ComposerPortalClient() {
         });
       }
 
-      // Dispara pipeline real na GTX 1050 Ti (ou simulador caso não haja arquivo/GPU)
       const procRes = await fetch(`/api/v1/tracks/${created.track.id}/process`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -461,6 +600,9 @@ export function ComposerPortalClient() {
       setRawLyricsText('');
       setSelectedFile(null);
       setInstrumentalFile(null);
+      if (audioInputRef.current) {
+        audioInputRef.current.value = '';
+      }
 
       if (procData.track.status === 'processing') {
         setProcessingTrackId(procData.track.id);
@@ -472,7 +614,7 @@ export function ComposerPortalClient() {
         setActiveTab('review');
         setFeedback({
           type: 'ok',
-          text: `Música "${procData.track.title}" pronta para sincronizar!`,
+          text: `Música "${procData.track.title}" pronta para revisar no Estúdio de Sincronização!`,
         });
       }
     } catch {
@@ -541,7 +683,7 @@ export function ComposerPortalClient() {
       setShowMetadataEditor(false);
       setFeedback({
         type: 'ok',
-        text: `Dados atualizados! "${data.track.title}" — ${data.track.artistDisplay} (${data.track.composerHandle || 'sem @'}) salvo sem perder sua sincronização.`,
+        text: `Dados atualizados! "${data.track.title}" — ${data.track.artistDisplay} salvo sem perder a sincronização.`,
       });
     } catch {
       setFeedback({ type: 'err', text: 'Falha de comunicação ao salvar dados da música.' });
@@ -593,8 +735,7 @@ export function ComposerPortalClient() {
           oneStopConfirmed,
           splits: normalizedSplits,
           origin: {
-            uploadedBy:
-              publishOriginBy.trim() || selectedTrack.artistDisplay || 'Estúdio Local',
+            uploadedBy: publishOriginBy.trim() || selectedTrack.artistDisplay,
             rightsSource: publishRightsSource,
             authorizedAt: selectedTrack.origin?.authorizedAt ?? new Date().toISOString(),
             notes: publishOriginNotes.trim() || undefined,
@@ -617,7 +758,7 @@ export function ComposerPortalClient() {
       await loadTracks();
       setFeedback({
         type: 'ok',
-        text: `Publicado! "${selectedTrack.title}" já aparece na busca dos bares (/m/bar-piloto).`,
+        text: `Publicada! "${selectedTrack.title}" já pode ser incluída no pacote .spotke (/pacotes).`,
       });
     } finally {
       setPublishing(false);
@@ -776,286 +917,422 @@ export function ComposerPortalClient() {
     }
   };
 
+  const activeTrackSummary = selectedTrack && (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 px-4 py-3">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="truncate text-base font-black text-white">{selectedTrack.title}</h2>
+          <span
+            className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+              (STATUS_LABELS[selectedTrack.status] ?? STATUS_LABELS.draft)!.color
+            }`}
+          >
+            {(STATUS_LABELS[selectedTrack.status] ?? { label: selectedTrack.status }).label}
+          </span>
+        </div>
+        <p className="mt-0.5 text-xs text-zinc-400">
+          {selectedTrack.artistDisplay}
+          {selectedTrack.composerHandle ? ` · ${selectedTrack.composerHandle}` : ''} ·{' '}
+          {selectedTrack.genre}
+          {selectedTrack.detectedMusicalKey ? ` · ${selectedTrack.detectedMusicalKey}` : ''}
+          {selectedTrack.detectedBpm ? ` · ${selectedTrack.detectedBpm} BPM` : ''}
+        </p>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setShowMetadataEditor((v) => !v)}
+        className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+          showMetadataEditor
+            ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+            : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-amber-500/60'
+        }`}
+      >
+        {showMetadataEditor ? 'Fechar edição de artista' : 'Editar artista / dados'}
+      </button>
+    </div>
+  );
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-6 py-8">
+    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-5">
         <div>
-          <span className="text-xs font-bold tracking-widest text-sky-400 uppercase">
-            Spotkê · Portal do Compositor
+          <span className="text-[11px] font-bold tracking-widest text-sky-400 uppercase">
+            Spotkê · Estúdio de Catálogo
           </span>
-          <h1 className="text-3xl font-black text-white">Envio, Sincronização e Direitos</h1>
+          <h1 className="mt-0.5 text-2xl font-black tracking-tight text-white sm:text-3xl">
+            Envio, Sincronização e Direitos
+          </h1>
+          <p className="mt-1 text-xs text-zinc-400">
+            Separe voz × instrumental localmente na GPU, revise verso a verso e exporte para os
+            bares em pacotes <code className="text-zinc-300">.spotke</code>.
+          </p>
         </div>
-        <div className="flex gap-2">
+        <nav aria-label="Atalhos do estúdio" className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setActiveTab('upload')}
-            className={`cursor-pointer rounded-xl px-4 py-2 text-xs font-extrabold transition ${
-              activeTab === 'upload'
-                ? 'bg-sky-500 text-zinc-950'
-                : 'border border-zinc-700 bg-zinc-900 text-zinc-200'
-            }`}
+            onClick={startNewUploadForm}
+            className="cursor-pointer rounded-xl bg-sky-500 px-4 py-2 text-xs font-extrabold text-zinc-950 transition hover:bg-sky-400"
           >
             + Nova Música
           </button>
           <Link
             href="/pacotes"
-            className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 hover:bg-amber-500/25"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 transition hover:bg-amber-500/25"
           >
             Exportar .spotke →
           </Link>
           <Link
             href="/compositor/royalties"
-            className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
+            className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25"
           >
             Meus Royalties &amp; Pix →
           </Link>
-          <a
-            href="/m/bar-piloto"
-            target="_blank"
-            rel="noreferrer"
-            className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-bold text-amber-300 hover:border-amber-500"
+          <Link
+            href="/bar"
+            className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-bold text-zinc-200 transition hover:border-zinc-500"
           >
-            Ver Catálogo na Mesa →
-          </a>
-        </div>
+            Painel do Bar
+          </Link>
+        </nav>
       </header>
 
       {feedback && (
         <div
           role={feedback.type === 'err' ? 'alert' : 'status'}
           aria-live="polite"
-          className={`rounded-xl border px-4 py-3 text-sm font-medium ${
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium ${
             feedback.type === 'ok'
               ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
               : 'border-rose-500/40 bg-rose-500/15 text-rose-200'
           }`}
         >
-          {feedback.text}
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Fechar aviso"
+            className="cursor-pointer rounded px-2 py-0.5 text-xs opacity-70 hover:bg-black/20 hover:opacity-100"
+          >
+            ×
+          </button>
         </div>
       )}
 
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Lista lateral de faixas */}
+        {/* Lista lateral do catálogo */}
         <aside className="space-y-3 lg:col-span-4">
-          <h2 className="text-xs font-bold tracking-widest text-zinc-400 uppercase">
-            Minhas Músicas ({tracks.length})
-          </h2>
-          <div className="space-y-2">
-            {tracks.map((track) => {
-              const badge = STATUS_LABELS[track.status] ?? {
-                label: track.status,
-                color: 'bg-zinc-800 text-zinc-300',
-              };
-              const isSelected = track.id === selectedId;
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold tracking-widest text-zinc-400 uppercase">
+              Catálogo ({tracks.length})
+            </h2>
+          </div>
 
+          {tracks.length > 0 && (
+            <div>
+              <label htmlFor="catalog-filter" className="sr-only">
+                Filtrar músicas do catálogo
+              </label>
+              <input
+                id="catalog-filter"
+                type="search"
+                placeholder="Filtrar por música, artista ou gênero..."
+                value={catalogFilter}
+                onChange={(e) => setCatalogFilter(e.target.value)}
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none"
+              />
+            </div>
+          )}
+
+          {tracks.length === 0 ? (
+            <div className="space-y-3 rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 p-6 text-center">
+              <p className="text-sm font-bold text-white">Nenhuma música cadastrada ainda</p>
+              <p className="text-xs text-zinc-400">
+                Envie seu primeiro arquivo MP3/WAV/FLAC ao lado para separar voz e instrumental.
+              </p>
+              <button
+                type="button"
+                onClick={startNewUploadForm}
+                className="cursor-pointer rounded-xl bg-sky-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-sky-400"
+              >
+                Enviar primeira música
+              </button>
+            </div>
+          ) : filteredTracks.length === 0 ? (
+            <p className="rounded-xl border border-zinc-800 bg-zinc-900/40 px-4 py-3 text-xs text-zinc-400">
+              Nenhuma música encontrada para &ldquo;{catalogFilter}&rdquo;.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {filteredTracks.map((track) => {
+                const badge = STATUS_LABELS[track.status] ?? {
+                  label: track.status,
+                  color: 'bg-zinc-800 text-zinc-300 border border-zinc-700',
+                };
+                const isSelected = track.id === selectedId;
+
+                return (
+                  <div
+                    key={track.id}
+                    className={`rounded-2xl border p-4 transition ${
+                      isSelected
+                        ? 'border-sky-500 bg-sky-500/10 shadow-lg shadow-sky-950/30'
+                        : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(track.id);
+                        if (track.status === 'draft' && track.rawAudioKey && !track.lyrics) {
+                          setActiveTab('upload');
+                        } else if (activeTab === 'upload') {
+                          setActiveTab('review');
+                        }
+                      }}
+                      className="w-full cursor-pointer text-left"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-extrabold text-white">{track.title}</p>
+                        <span
+                          className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${badge.color}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-zinc-300">
+                        {track.artistDisplay}
+                        {track.composerHandle ? (
+                          <span className="text-zinc-500"> · {track.composerHandle}</span>
+                        ) : null}
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] text-zinc-400">
+                        <span className="rounded bg-zinc-950 px-2 py-0.5">{track.genre}</span>
+                        {track.detectedMusicalKey && (
+                          <span className="rounded bg-zinc-950 px-2 py-0.5">
+                            {track.detectedMusicalKey}
+                          </span>
+                        )}
+                        {track.detectedBpm && (
+                          <span className="rounded bg-zinc-950 px-2 py-0.5">
+                            {track.detectedBpm} BPM
+                          </span>
+                        )}
+                        {track.syncReport?.overallConfidence !== undefined && (
+                          <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                            Sync {track.syncReport.overallConfidence}%
+                          </span>
+                        )}
+                      </div>
+                      {track.status === 'processing' && track.processingProgress && (
+                        <div className="mt-2.5 space-y-1">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                            <div
+                              className="h-full bg-sky-400 transition-all duration-500"
+                              style={{ width: `${track.processingProgress.percent}%` }}
+                            />
+                          </div>
+                          <p className="text-[10px] text-sky-300">
+                            {track.processingProgress.percent}% — {track.processingProgress.message}
+                          </p>
+                        </div>
+                      )}
+                      {track.lufsIntegrated !== null && (
+                        <p className="mt-2 text-[11px] text-zinc-500">
+                          {track.hasRealAudio ? 'Áudio Real GPU · ' : ''}
+                          {track.lufsIntegrated} LUFS / {track.truePeakDbtp} dBTP
+                        </p>
+                      )}
+                    </button>
+
+                    <div className="mt-3 flex items-center justify-end gap-2 border-t border-zinc-800/80 pt-2">
+                      {confirmDeleteId === track.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={deletingTrackId === track.id}
+                            onClick={() => void handleDeleteTrack(track)}
+                            className="cursor-pointer rounded-lg bg-rose-500 px-2.5 py-1 text-[11px] font-extrabold text-white transition hover:bg-rose-400 disabled:opacity-50"
+                          >
+                            {deletingTrackId === track.id ? 'Excluindo...' : 'Confirmar exclusão'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingTrackId === track.id}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                          >
+                            Cancelar
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(track.id)}
+                          className="cursor-pointer text-[11px] font-bold text-rose-400 hover:text-rose-300"
+                        >
+                          Excluir
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </aside>
+
+        {/* Área principal com stepper */}
+        <section className="space-y-5 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 sm:p-6 lg:col-span-8">
+          <div
+            role="tablist"
+            aria-label="Etapas de preparação da música"
+            className="grid grid-cols-3 gap-2 border-b border-zinc-800 pb-4"
+          >
+            {[
+              { id: 'upload' as const, step: '1', label: 'Áudio & Metadados' },
+              { id: 'review' as const, step: '2', label: 'Estúdio de Sincronização' },
+              { id: 'publish' as const, step: '3', label: 'Direitos & Publicação' },
+            ].map((tab) => {
+              const active = activeTab === tab.id;
               return (
-                <div
-                  key={track.id}
-                  className={`rounded-2xl border p-4 transition ${
-                    isSelected
-                      ? 'border-sky-500 bg-sky-500/10'
-                      : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700'
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    active
+                      ? 'border-zinc-200 bg-zinc-100 text-zinc-950'
+                      : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedId(track.id);
-                      if (track.status === 'draft' && track.rawAudioKey && !track.lyrics) {
-                        setActiveTab('upload');
-                      } else if (activeTab === 'upload') {
-                        setActiveTab('review');
-                      }
-                    }}
-                    className="w-full cursor-pointer text-left"
+                  <span
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-black ${
+                      active ? 'bg-zinc-950 text-white' : 'bg-zinc-800 text-zinc-300'
+                    }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="font-extrabold text-white">{track.title}</p>
-                      <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${badge.color}`}>
-                        {badge.label}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-zinc-400">
-                      {track.artistDisplay} · {track.genre}
-                      {track.detectedMusicalKey ? ` · ${track.detectedMusicalKey}` : ''}
-                      {track.detectedBpm ? ` · ${track.detectedBpm} BPM` : ''}
-                    </p>
-                    {track.status === 'processing' && track.processingProgress && (
-                      <div className="mt-2 space-y-1">
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                          <div
-                            className="h-full bg-sky-400 transition-all duration-500"
-                            style={{ width: `${track.processingProgress.percent}%` }}
-                          />
-                        </div>
-                        <p className="text-[10px] text-sky-300">
-                          {track.processingProgress.percent}% — {track.processingProgress.message}
-                        </p>
-                      </div>
-                    )}
-                    {track.lufsIntegrated !== null && (
-                      <p className="mt-1 text-[11px] text-zinc-500">
-                        {track.hasRealAudio ? 'Áudio Real GPU · ' : ''}
-                        {track.lufsIntegrated} LUFS / {track.truePeakDbtp} dBTP
-                      </p>
-                    )}
-                  </button>
-
-                  <div className="mt-3 flex items-center justify-end gap-2 border-t border-zinc-800/80 pt-2">
-                    {confirmDeleteId === track.id ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={deletingTrackId === track.id}
-                          onClick={() => void handleDeleteTrack(track)}
-                          className="cursor-pointer rounded-lg bg-rose-500 px-2.5 py-1 text-[11px] font-extrabold text-white transition hover:bg-rose-400 disabled:opacity-50"
-                        >
-                          {deletingTrackId === track.id ? 'Excluindo...' : 'Confirmar exclusão'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingTrackId === track.id}
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
-                        >
-                          Cancelar
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(track.id)}
-                        className="cursor-pointer text-[11px] font-bold text-rose-400 hover:text-rose-300"
-                      >
-                        Excluir
-                      </button>
-                    )}
-                  </div>
-                </div>
+                    {tab.step}
+                  </span>
+                  <span className="truncate">{tab.label}</span>
+                </button>
               );
             })}
           </div>
-        </aside>
 
-        {/* Área principal */}
-        <section className="space-y-5 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6 lg:col-span-8">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-4">
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab('upload')}
-                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${
-                  activeTab === 'upload' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
-                }`}
-              >
-                1. Upload &amp; IA
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('review')}
-                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${
-                  activeTab === 'review' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
-                }`}
-              >
-                2. Estúdio de Sincronização
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('publish')}
-                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${
-                  activeTab === 'publish' ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400'
-                }`}
-              >
-                3. Splits &amp; Contrato Digital
-              </button>
-            </div>
-
-            {selectedTrack && activeTab !== 'upload' && (
-              <button
-                type="button"
-                onClick={() => setShowMetadataEditor((v) => !v)}
-                className={`cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
-                  showMetadataEditor
-                    ? 'border-amber-500 bg-amber-500/20 text-amber-200'
-                    : 'border-zinc-700 bg-zinc-950 text-zinc-200 hover:border-amber-500/60'
-                }`}
-              >
-                {showMetadataEditor ? 'Fechar edição de artista' : 'Editar artista / dados'}
-              </button>
-            )}
-          </div>
+          {activeTab !== 'upload' && activeTrackSummary}
 
           {selectedTrack && activeTab !== 'upload' && showMetadataEditor && (
             <form
               onSubmit={(e) => void handleSaveMetadata(e)}
-              className="space-y-3 rounded-2xl border border-amber-500/30 bg-zinc-950/90 p-4 text-xs"
+              className="space-y-4 rounded-2xl border border-amber-500/30 bg-zinc-950/90 p-5 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-extrabold text-amber-300 uppercase">
-                  Editar Dados da Música &amp; Artista (sem perder a sincronização)
+                  Editar Artista e Dados da Música (mantém a sincronização)
                 </p>
                 <span className="text-[11px] text-zinc-400">
-                  Salvar aqui também guarda o artista na base do Spotkê.
+                  Ao salvar, o artista também fica guardado para próximas músicas.
                 </span>
               </div>
 
-              <ArtistPicker
-                compact
-                query={editArtist}
-                onSelectArtist={(artist: ArtistSuggestion) => {
-                  setEditArtist(artist.name);
-                  if (artist.instagramHandle) setEditHandle(artist.instagramHandle);
-                  if (artist.spotifyUrl) setEditSpotifyUrl(artist.spotifyUrl);
-                  if (artist.tiktokUrl) setEditTiktokUrl(artist.tiktokUrl);
-                  if (artist.genre) setEditGenre(artist.genre);
-                  setEditIsOriginal(artist.isOriginal);
-                }}
-              />
+              <div>
+                <label
+                  htmlFor="edit-artist-input"
+                  className="mb-1.5 block text-[11px] font-bold text-zinc-300"
+                >
+                  Artista / Banda *
+                </label>
+                <ArtistPicker
+                  compact
+                  inputId="edit-artist-input"
+                  required
+                  value={editArtist}
+                  selectedPictureUrl={editArtistPicture}
+                  onChange={(name) => {
+                    setEditArtist(name);
+                    setEditArtistPicture('');
+                  }}
+                  onSelectArtist={handleSelectEditArtist}
+                />
+              </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-bold text-zinc-400">Título da música *</span>
+                <div>
+                  <label
+                    htmlFor="edit-title-input"
+                    className="mb-1 block text-[11px] font-bold text-zinc-400"
+                  >
+                    Título da música *
+                  </label>
                   <input
+                    id="edit-title-input"
                     type="text"
                     required
                     value={editTitle}
                     onChange={(e) => setEditTitle(e.target.value)}
                     className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-bold text-zinc-400">Nome do artista *</span>
+                </div>
+                <div>
+                  <label
+                    htmlFor="edit-handle-input"
+                    className="mb-1 block text-[11px] font-bold text-zinc-400"
+                  >
+                    @Instagram oficial
+                  </label>
                   <input
+                    id="edit-handle-input"
                     type="text"
-                    required
-                    value={editArtist}
-                    onChange={(e) => setEditArtist(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-bold text-zinc-400">@Instagram oficial</span>
-                  <input
-                    type="text"
-                    placeholder="@moradaoficial"
+                    placeholder="@artista"
                     value={editHandle}
                     onChange={(e) => setEditHandle(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white placeholder:text-zinc-600"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-bold text-zinc-400">Gênero musical *</span>
+                </div>
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="edit-genre-input"
+                    className="mb-1 block text-[11px] font-bold text-zinc-400"
+                  >
+                    Gênero musical *
+                  </label>
                   <input
+                    id="edit-genre-input"
                     type="text"
                     required
+                    placeholder="Ex.: Rap / Trap, Pop, Gospel..."
                     value={editGenre}
                     onChange={(e) => setEditGenre(e.target.value)}
                     className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-bold text-zinc-400">Idioma da música (Whisper)</span>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {QUICK_GENRES.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => setEditGenre(item)}
+                        className={`cursor-pointer rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
+                          editGenre.toLowerCase() === item.toLowerCase()
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label
+                    htmlFor="edit-lang-select"
+                    className="mb-1 block text-[11px] font-bold text-zinc-400"
+                  >
+                    Idioma da letra (Whisper)
+                  </label>
                   <select
+                    id="edit-lang-select"
                     value={editLanguage}
                     onChange={(e) => setEditLanguage(e.target.value)}
                     className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
@@ -1065,27 +1342,39 @@ export function ComposerPortalClient() {
                     <option value="en-US">Inglês (EN)</option>
                     <option value="es-ES">Espanhol (ES)</option>
                   </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-bold text-zinc-400">Link Spotify (opcional)</span>
+                </div>
+                <div>
+                  <label
+                    htmlFor="edit-spotify-input"
+                    className="mb-1 block text-[11px] font-bold text-zinc-400"
+                  >
+                    Link Spotify (opcional)
+                  </label>
                   <input
+                    id="edit-spotify-input"
                     type="text"
                     placeholder="https://open.spotify.com/artist/..."
                     value={editSpotifyUrl}
                     onChange={(e) => setEditSpotifyUrl(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white placeholder:text-zinc-600"
                   />
-                </label>
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-bold text-zinc-400">Link TikTok (opcional)</span>
+                </div>
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="edit-tiktok-input"
+                    className="mb-1 block text-[11px] font-bold text-zinc-400"
+                  >
+                    Link TikTok (opcional)
+                  </label>
                   <input
+                    id="edit-tiktok-input"
                     type="text"
                     placeholder="https://tiktok.com/@..."
                     value={editTiktokUrl}
                     onChange={(e) => setEditTiktokUrl(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white placeholder:text-zinc-600"
                   />
-                </label>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -1096,7 +1385,7 @@ export function ComposerPortalClient() {
                     onChange={(e) => setEditIsOriginal(e.target.checked)}
                     className="accent-amber-500"
                   />
-                  Música autoral (desmarque se for artista famoso / acervo externo)
+                  Música autoral (desmarque se for artista famoso / repertório do bar)
                 </label>
                 <button
                   type="submit"
@@ -1110,7 +1399,7 @@ export function ComposerPortalClient() {
           )}
 
           {activeTab === 'upload' && (
-            <div className="space-y-4">
+            <div className="space-y-5">
               {/* Painel ao vivo quando a GTX 1050 Ti estiver processando */}
               {processingTrackId &&
                 (() => {
@@ -1148,15 +1437,15 @@ export function ComposerPortalClient() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <span className="text-[10px] font-bold tracking-widest text-emerald-400 uppercase">
-                          Áudio MP3 Pronto · Passo 2 de 2
+                          Áudio salvo · Falta apenas a letra
                         </span>
                         <h3 className="text-lg font-black text-white">
-                          Cole a letra de &ldquo;{selectedTrack.title}&rdquo; e inicie a IA
+                          Concluir &ldquo;{selectedTrack.title}&rdquo;
                         </h3>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setSelectedId(null)}
+                        onClick={startNewUploadForm}
                         className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
                       >
                         Enviar outro arquivo
@@ -1169,86 +1458,110 @@ export function ComposerPortalClient() {
                       className="h-10 w-full"
                     />
 
-                    <ArtistPicker
-                      compact
-                      query={editArtist}
-                      onSelectArtist={(artist: ArtistSuggestion) => {
-                        setEditArtist(artist.name);
-                        if (artist.instagramHandle) setEditHandle(artist.instagramHandle);
-                        if (artist.spotifyUrl) setEditSpotifyUrl(artist.spotifyUrl);
-                        if (artist.tiktokUrl) setEditTiktokUrl(artist.tiktokUrl);
-                        if (artist.genre) setEditGenre(artist.genre);
-                        setEditIsOriginal(artist.isOriginal);
-                      }}
-                    />
+                    <div>
+                      <label
+                        htmlFor="draft-artist-input"
+                        className="mb-1.5 block text-[11px] font-bold text-zinc-300"
+                      >
+                        Artista / Banda *
+                      </label>
+                      <ArtistPicker
+                        compact
+                        inputId="draft-artist-input"
+                        required
+                        value={editArtist}
+                        selectedPictureUrl={editArtistPicture}
+                        onChange={(name) => {
+                          setEditArtist(name);
+                          setEditArtistPicture('');
+                        }}
+                        onSelectArtist={handleSelectEditArtist}
+                      />
+                    </div>
 
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Título da música *"
-                        value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
-                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                      />
-                      <input
-                        type="text"
-                        required
-                        placeholder="Nome artístico *"
-                        value={editArtist}
-                        onChange={(e) => setEditArtist(e.target.value)}
-                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                      />
-                      <input
-                        type="text"
-                        placeholder="@Instagram"
-                        value={editHandle}
-                        onChange={(e) => setEditHandle(e.target.value)}
-                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                      />
-                      <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label
+                          htmlFor="draft-title-input"
+                          className="mb-1 block text-[11px] font-bold text-zinc-400"
+                        >
+                          Título da música *
+                        </label>
                         <input
+                          id="draft-title-input"
                           type="text"
                           required
-                          placeholder="Gênero *"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="draft-handle-input"
+                          className="mb-1 block text-[11px] font-bold text-zinc-400"
+                        >
+                          @Instagram oficial
+                        </label>
+                        <input
+                          id="draft-handle-input"
+                          type="text"
+                          placeholder="@artista"
+                          value={editHandle}
+                          onChange={(e) => setEditHandle(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="draft-genre-input"
+                          className="mb-1 block text-[11px] font-bold text-zinc-400"
+                        >
+                          Gênero musical *
+                        </label>
+                        <input
+                          id="draft-genre-input"
+                          type="text"
+                          required
                           value={editGenre}
                           onChange={(e) => setEditGenre(e.target.value)}
-                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                         />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="draft-lang-select"
+                          className="mb-1 block text-[11px] font-bold text-zinc-400"
+                        >
+                          Idioma (Whisper)
+                        </label>
                         <select
+                          id="draft-lang-select"
                           value={editLanguage}
                           onChange={(e) => setEditLanguage(e.target.value)}
-                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs font-bold text-white"
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                         >
-                          <option value="auto">Idioma: Auto</option>
-                          <option value="pt-BR">Português</option>
+                          <option value="auto">Automático (PT / EN / ES)</option>
+                          <option value="pt-BR">Português (PT-BR)</option>
                           <option value="en-US">Inglês (EN)</option>
-                          <option value="es-ES">Espanhol</option>
+                          <option value="es-ES">Espanhol (ES)</option>
                         </select>
                       </div>
                     </div>
 
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
-                      <input
-                        type="checkbox"
-                        checked={editIsOriginal}
-                        onChange={(e) => setEditIsOriginal(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      Música autoral do compositor (desmarque para artista famoso / acervo externo)
-                    </label>
-
                     <div>
-                      <label className="mb-1 block text-xs font-bold text-zinc-300">
-                        Letra completa (um verso por linha — suporta Português, Inglês e Espanhol) *
+                      <label
+                        htmlFor="draft-lyrics-textarea"
+                        className="mb-1 block text-xs font-bold text-zinc-300"
+                      >
+                        Letra completa (um verso por linha — Português, Inglês ou Espanhol) *
                       </label>
                       <textarea
+                        id="draft-lyrics-textarea"
                         ref={draftLyricsInputRef}
                         required
                         rows={8}
-                        placeholder={
-                          'Cole aqui a letra completa da música...\nEx.: Don\'t stop believin\'\nHold on to that feelin\''
-                        }
+                        placeholder={'Cole aqui a letra completa da música...'}
                         value={draftLyricsInput}
                         onChange={(e) => setDraftLyricsInput(e.target.value)}
                         className="w-full rounded-xl border border-emerald-500/40 bg-zinc-950 p-3 text-sm text-white"
@@ -1262,238 +1575,429 @@ export function ComposerPortalClient() {
                     >
                       {startingDraftProcess
                         ? 'Iniciando GTX 1050 Ti...'
-                        : 'Separar Voz x Instrumental e Sincronizar com IA (GTX 1050 Ti)'}
+                        : 'Separar Voz x Instrumental e Sincronizar com IA'}
                     </button>
                   </form>
                 )}
 
               {(!selectedTrack || selectedTrack.status !== 'draft' || Boolean(selectedTrack.lyrics)) && (
-                <>
-                  <form onSubmit={(e) => void handleUploadAndProcess(e)} className="space-y-4">
-                {/* Dropzone de arquivo */}
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDraggingFile(true);
-                  }}
-                  onDragLeave={() => setIsDraggingFile(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDraggingFile(false);
-                    const file = e.dataTransfer.files?.[0] ?? null;
-                    if (file) handleSelectAudioFile(file);
-                  }}
-                  className={`rounded-2xl border-2 border-dashed p-5 text-center transition ${
-                    isDraggingFile
-                      ? 'border-sky-400 bg-sky-500/15'
-                      : 'border-zinc-700 bg-zinc-950/70'
-                  }`}
-                >
-                  <label className="block cursor-pointer space-y-2">
-                    <span className="inline-block rounded-full bg-sky-500/20 px-3 py-1 text-[11px] font-bold text-sky-300">
-                      MP3, WAV, FLAC, M4A ou OGG (até 150 MB)
-                    </span>
-                    <p className="text-sm font-bold text-white">
-                      {selectedFile
-                        ? selectedFile.name
-                        : 'Arraste a música aqui ou clique para escolher'}
-                    </p>
-                    {selectedFile && (
-                      <p className="text-xs text-zinc-400">
-                        {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB
-                        {localAudioDurationMs
-                          ? ` · Duração real: ${formatTimecode(localAudioDurationMs)}`
-                          : ''}
-                      </p>
-                    )}
-                    <input
-                      type="file"
-                      accept="audio/*"
-                      onChange={(e) => handleSelectAudioFile(e.target.files?.[0] ?? null)}
-                      className="sr-only"
-                    />
-                  </label>
+                <form onSubmit={(e) => void handleUploadAndProcess(e)} className="space-y-5">
+                  {/* Bloco 1: Arquivo de Áudio */}
+                  <div className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950/60 p-4 sm:p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-xs font-extrabold tracking-wider text-zinc-200 uppercase">
+                        1. Arquivo de Áudio
+                      </h2>
+                      <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-bold text-sky-300">
+                        MP3, WAV, FLAC, M4A ou OGG · até 150 MB
+                      </span>
+                    </div>
 
-                  {localAudioUrl && (
-                    <div className="mt-3">
-                      <audio
-                        controls
-                        src={localAudioUrl}
-                        onLoadedMetadata={(e) => {
-                          const sec = e.currentTarget.duration;
-                          if (Number.isFinite(sec) && sec > 0) {
-                            setLocalAudioDurationMs(Math.round(sec * 1000));
-                          }
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingFile(true);
+                      }}
+                      onDragLeave={() => setIsDraggingFile(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingFile(false);
+                        const file = e.dataTransfer.files?.[0] ?? null;
+                        if (file) handleSelectAudioFile(file);
+                      }}
+                      className={`rounded-2xl border-2 border-dashed p-5 text-center transition ${
+                        isDraggingFile
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : selectedFile
+                            ? 'border-emerald-500/50 bg-emerald-500/5'
+                            : 'border-zinc-700 bg-zinc-900/50 hover:border-zinc-600'
+                      }`}
+                    >
+                      <label htmlFor="upload-audio-file" className="block cursor-pointer space-y-2">
+                        <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-sky-500/15 text-sky-300">
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            className="h-5 w-5"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"
+                            />
+                          </svg>
+                        </div>
+                        <p className="text-sm font-bold text-white">
+                          {selectedFile
+                            ? selectedFile.name
+                            : 'Arraste a música aqui ou clique para selecionar do computador'}
+                        </p>
+                        {selectedFile ? (
+                          <p className="text-xs text-emerald-300">
+                            {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB
+                            {localAudioDurationMs
+                              ? ` · Duração: ${formatTimecode(localAudioDurationMs)}`
+                              : ''}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-zinc-400">
+                            Tom e BPM serão detectados automaticamente após a separação.
+                          </p>
+                        )}
+                        <input
+                          id="upload-audio-file"
+                          ref={audioInputRef}
+                          type="file"
+                          accept="audio/*"
+                          onChange={(e) => handleSelectAudioFile(e.target.files?.[0] ?? null)}
+                          className="sr-only"
+                        />
+                      </label>
+
+                      {localAudioUrl && (
+                        <div className="mt-4 flex flex-col items-center gap-2">
+                          <audio
+                            controls
+                            src={localAudioUrl}
+                            onLoadedMetadata={(e) => {
+                              const sec = e.currentTarget.duration;
+                              if (Number.isFinite(sec) && sec > 0) {
+                                setLocalAudioDurationMs(Math.round(sec * 1000));
+                              }
+                            }}
+                            className="h-9 w-full max-w-md"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSelectAudioFile(null)}
+                            className="cursor-pointer rounded-lg border border-zinc-700 px-3 py-1 text-[11px] font-bold text-zinc-300 hover:border-zinc-500 hover:text-white"
+                          >
+                            Trocar / Remover arquivo
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={hasSeparateInstrumental}
+                        onChange={(e) => setHasSeparateInstrumental(e.target.checked)}
+                        className="accent-sky-500"
+                      />
+                      Já possuo o playback instrumental separado (pular separação na GPU)
+                    </label>
+
+                    {hasSeparateInstrumental && (
+                      <div>
+                        <label
+                          htmlFor="upload-instrumental-file"
+                          className="mb-1 block text-xs font-bold text-zinc-400"
+                        >
+                          Arquivo do playback instrumental pronto *
+                        </label>
+                        <input
+                          id="upload-instrumental-file"
+                          type="file"
+                          accept="audio/*"
+                          required
+                          onChange={(e) => setInstrumentalFile(e.target.files?.[0] ?? null)}
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-300"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Bloco 2: Artista e Metadados */}
+                  <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-950/60 p-4 sm:p-5">
+                    <div>
+                      <h2 className="text-xs font-extrabold tracking-wider text-zinc-200 uppercase">
+                        2. Artista e Dados da Música
+                      </h2>
+                      <p className="mt-0.5 text-[11px] text-zinc-400">
+                        Digite o nome artístico e clique em <strong>Procurar artista</strong> para
+                        puxar foto, @Instagram e Spotify automaticamente.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="upload-artist-input"
+                        className="mb-1.5 block text-xs font-bold text-zinc-300"
+                      >
+                        Artista / Banda *
+                      </label>
+                      <ArtistPicker
+                        inputId="upload-artist-input"
+                        required
+                        value={artistDisplay}
+                        selectedPictureUrl={uploadArtistPicture}
+                        onChange={(name) => {
+                          setArtistDisplay(name);
+                          setUploadArtistPicture('');
                         }}
-                        className="mx-auto h-9 w-full max-w-md"
+                        onSelectArtist={handleSelectUploadArtist}
                       />
                     </div>
-                  )}
-                </div>
 
-                <ArtistPicker
-                  query={artistDisplay}
-                  onSelectArtist={(artist: ArtistSuggestion) => {
-                    setArtistDisplay(artist.name);
-                    if (artist.instagramHandle) setComposerHandle(artist.instagramHandle);
-                    if (artist.genre) setGenre(artist.genre);
-                    setUploadIsOriginal(artist.isOriginal);
-                  }}
-                />
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="upload-title-input"
+                          className="mb-1 block text-xs font-bold text-zinc-300"
+                        >
+                          Título da música *
+                        </label>
+                        <input
+                          id="upload-title-input"
+                          type="text"
+                          required
+                          placeholder="Ex.: Star Shopping, É Tudo Sobre Você"
+                          value={title}
+                          onChange={(e) => setTitle(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none"
+                        />
+                      </div>
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Título da música *"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="Nome artístico *"
-                    value={artistDisplay}
-                    onChange={(e) => setArtistDisplay(e.target.value)}
-                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                  />
-                  <input
-                    type="text"
-                    placeholder="@Instagram"
-                    value={composerHandle}
-                    onChange={(e) => setComposerHandle(e.target.value)}
-                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="Gênero musical *"
-                    value={genre}
-                    onChange={(e) => setGenre(e.target.value)}
-                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                  />
-                  <select
-                    value={uploadLanguage}
-                    onChange={(e) =>
-                      setUploadLanguage(
-                        e.target.value as 'auto' | 'pt-BR' | 'en-US' | 'es-ES',
-                      )
-                    }
-                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-bold text-white sm:col-span-2"
-                  >
-                    <option value="auto">Idioma da música: Detectar automaticamente (PT / EN / ES)</option>
-                    <option value="pt-BR">Idioma: Português (PT-BR)</option>
-                    <option value="en-US">Idioma: Inglês (EN)</option>
-                    <option value="es-ES">Idioma: Espanhol (ES)</option>
-                  </select>
-                </div>
+                      <div>
+                        <label
+                          htmlFor="upload-handle-input"
+                          className="mb-1 block text-xs font-bold text-zinc-300"
+                        >
+                          @Instagram do artista
+                        </label>
+                        <input
+                          id="upload-handle-input"
+                          type="text"
+                          placeholder="@artista (opcional)"
+                          value={composerHandle}
+                          onChange={(e) => setComposerHandle(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none"
+                        />
+                      </div>
 
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
-                  <input
-                    type="checkbox"
-                    checked={uploadIsOriginal}
-                    onChange={(e) => setUploadIsOriginal(e.target.checked)}
-                    className="accent-amber-500"
-                  />
-                  Música autoral do compositor (desmarque se for repertório autorizado do bar)
-                </label>
+                      <div>
+                        <label
+                          htmlFor="upload-genre-input"
+                          className="mb-1 block text-xs font-bold text-zinc-300"
+                        >
+                          Gênero musical *
+                        </label>
+                        <input
+                          id="upload-genre-input"
+                          type="text"
+                          required
+                          placeholder="Escolha abaixo ou digite"
+                          value={genre}
+                          onChange={(e) => setGenre(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none"
+                        />
+                      </div>
 
-                <div className="grid gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-bold text-zinc-400">
-                      Origem / Autorização (obrigatório para exportar .spotke) *
-                    </label>
-                    <select
-                      value={uploadRightsSource}
-                      onChange={(e) =>
-                        setUploadRightsSource(
-                          e.target.value as 'artist_owner' | 'bar_repertoire',
-                        )
+                      <div>
+                        <label
+                          htmlFor="upload-language-select"
+                          className="mb-1 block text-xs font-bold text-zinc-300"
+                        >
+                          Idioma cantado (Whisper IA)
+                        </label>
+                        <select
+                          id="upload-language-select"
+                          value={uploadLanguage}
+                          onChange={(e) =>
+                            setUploadLanguage(
+                              e.target.value as 'auto' | 'pt-BR' | 'en-US' | 'es-ES',
+                            )
+                          }
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white focus:border-sky-400 focus:outline-none"
+                        >
+                          <option value="auto">Detectar automaticamente (PT / EN / ES)</option>
+                          <option value="pt-BR">Português (PT-BR)</option>
+                          <option value="en-US">Inglês (EN)</option>
+                          <option value="es-ES">Espanhol (ES)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5" aria-label="Sugestões rápidas de gênero">
+                      {QUICK_GENRES.map((item) => (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => setGenre(item)}
+                          className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                            genre.toLowerCase() === item.toLowerCase()
+                              ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                              : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                          }`}
+                        >
+                          {item}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="upload-spotify-input"
+                          className="mb-1 block text-[11px] font-bold text-zinc-400"
+                        >
+                          Spotify (opcional)
+                        </label>
+                        <input
+                          id="upload-spotify-input"
+                          type="text"
+                          placeholder="https://open.spotify.com/artist/..."
+                          value={uploadSpotifyUrl}
+                          onChange={(e) => setUploadSpotifyUrl(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-600"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="upload-tiktok-input"
+                          className="mb-1 block text-[11px] font-bold text-zinc-400"
+                        >
+                          TikTok (opcional)
+                        </label>
+                        <input
+                          id="upload-tiktok-input"
+                          type="text"
+                          placeholder="https://tiktok.com/@..."
+                          value={uploadTiktokUrl}
+                          onChange={(e) => setUploadTiktokUrl(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-600"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Bloco 3: Origem e Direitos */}
+                  <div className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950/60 p-4 sm:p-5">
+                    <div>
+                      <h2 className="text-xs font-extrabold tracking-wider text-zinc-200 uppercase">
+                        3. Origem e Autorização (para pacotes .spotke)
+                      </h2>
+                    </div>
+
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUploadRightsSource('artist_owner');
+                          setUploadIsOriginal(true);
+                        }}
+                        className={`cursor-pointer rounded-xl border p-3 text-left transition ${
+                          uploadRightsSource === 'artist_owner'
+                            ? 'border-emerald-500/60 bg-emerald-500/10'
+                            : 'border-zinc-800 bg-zinc-900/50 hover:border-zinc-700'
+                        }`}
+                      >
+                        <p className="text-xs font-extrabold text-white">
+                          Artista dono da obra (Autoral)
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-zinc-400">
+                          Obra enviada ou licenciada diretamente pelo compositor/titular.
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUploadRightsSource('bar_repertoire');
+                          setUploadIsOriginal(false);
+                        }}
+                        className={`cursor-pointer rounded-xl border p-3 text-left transition ${
+                          uploadRightsSource === 'bar_repertoire'
+                            ? 'border-sky-500/60 bg-sky-500/10'
+                            : 'border-zinc-800 bg-zinc-900/50 hover:border-zinc-700'
+                        }`}
+                      >
+                        <p className="text-xs font-extrabold text-white">
+                          Repertório autorizado do bar
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-zinc-400">
+                          Acervo licenciado para o bar ou catálogo externo autorizado.
+                        </p>
+                      </button>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="upload-origin-by"
+                          className="mb-1 block text-xs font-bold text-zinc-300"
+                        >
+                          Responsável pelo envio *
+                        </label>
+                        <input
+                          id="upload-origin-by"
+                          type="text"
+                          required
+                          placeholder="Seu nome ou nome do estúdio/bar"
+                          value={uploadOriginBy}
+                          onChange={(e) => setUploadOriginBy(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-500"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="upload-origin-notes"
+                          className="mb-1 block text-xs font-bold text-zinc-400"
+                        >
+                          Observação / Nº do termo (opcional)
+                        </label>
+                        <input
+                          id="upload-origin-notes"
+                          type="text"
+                          placeholder="Ex.: Autorização assinada em 14/12"
+                          value={uploadOriginNotes}
+                          onChange={(e) => setUploadOriginNotes(e.target.value)}
+                          className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-600"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Bloco 4: Letra Completa */}
+                  <div className="space-y-2 rounded-2xl border border-zinc-800 bg-zinc-950/60 p-4 sm:p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="upload-lyrics-textarea"
+                        className="text-xs font-extrabold tracking-wider text-zinc-200 uppercase"
+                      >
+                        4. Letra Completa (um verso por linha) *
+                      </label>
+                      <span className="rounded bg-zinc-900 px-2 py-0.5 text-[11px] font-bold text-zinc-400">
+                        {rawLyricsLineCount} {rawLyricsLineCount === 1 ? 'verso' : 'versos'}
+                      </span>
+                    </div>
+                    <textarea
+                      id="upload-lyrics-textarea"
+                      required
+                      rows={8}
+                      placeholder={
+                        'Cole aqui toda a letra cantada na música (um verso por linha).\nLinhas em branco separam estrofes.'
                       }
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs font-semibold text-white"
-                    >
-                      <option value="artist_owner">Artista dono da obra (Autoral)</option>
-                      <option value="bar_repertoire">Repertório autorizado do bar</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-bold text-zinc-400">
-                      Quem enviou / Responsável *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Nome de quem enviou"
-                      value={uploadOriginBy}
-                      onChange={(e) => setUploadOriginBy(e.target.value)}
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+                      value={rawLyricsText}
+                      onChange={(e) => setRawLyricsText(e.target.value)}
+                      className="w-full rounded-xl border border-zinc-700 bg-zinc-950 p-3 text-sm text-white placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none"
                     />
                   </div>
-                  <input
-                    type="text"
-                    placeholder="Observação / Nº do termo ou observação (opcional)"
-                    value={uploadOriginNotes}
-                    onChange={(e) => setUploadOriginNotes(e.target.value)}
-                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white sm:col-span-2"
-                  />
-                </div>
 
-                <p className="text-[11px] text-zinc-400">
-                  Tom e BPM serão identificados automaticamente a partir do áudio real após o envio.
-                </p>
-
-                <label className="flex items-center gap-2 text-xs text-zinc-300">
-                  <input
-                    type="checkbox"
-                    checked={hasSeparateInstrumental}
-                    onChange={(e) => setHasSeparateInstrumental(e.target.checked)}
-                  />
-                  Já possuo o playback instrumental separado (pular separação na GPU)
-                </label>
-
-                {hasSeparateInstrumental && (
-                  <div>
-                    <label className="mb-1 block text-xs font-bold text-zinc-400">
-                      Arquivo do playback instrumental pronto *
-                    </label>
-                    <input
-                      type="file"
-                      accept="audio/*"
-                      required
-                      onChange={(e) => setInstrumentalFile(e.target.files?.[0] ?? null)}
-                      className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-300"
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="mb-1 block text-xs font-bold text-zinc-400">
-                    Letra completa (um verso por linha; linhas vazias separam blocos) *
-                  </label>
-                  <textarea
-                    required
-                    rows={7}
-                    placeholder={
-                      'Hoje a mesa do bar vai ouvir minha voz\nRefrão: Canta comigo até o sol nascer'
-                    }
-                    value={rawLyricsText}
-                    onChange={(e) => setRawLyricsText(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 p-3 text-sm text-white"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={uploading}
-                  className="w-full cursor-pointer rounded-xl bg-sky-500 py-3 text-sm font-extrabold text-zinc-950 transition hover:bg-sky-400 disabled:opacity-50"
-                >
-                  {uploading
-                    ? 'Enviando arquivo e iniciando GTX 1050 Ti...'
-                    : 'Enviar Música e Separar Voz x Instrumental'}
-                </button>
-              </form>
-                </>
+                  <button
+                    type="submit"
+                    disabled={uploading}
+                    className="w-full cursor-pointer rounded-xl bg-sky-500 py-3.5 text-sm font-extrabold text-zinc-950 transition hover:bg-sky-400 disabled:opacity-50"
+                  >
+                    {uploading
+                      ? 'Enviando áudio e iniciando GTX 1050 Ti...'
+                      : 'Enviar e Processar na GTX 1050 Ti'}
+                  </button>
+                </form>
               )}
             </div>
           )}
@@ -1517,9 +2021,12 @@ export function ComposerPortalClient() {
                   </p>
                 </div>
               ) : !selectedTrack || !draftLyrics ? (
-                <p className="text-sm text-zinc-400">
-                  Selecione uma música já processada ao lado ou envie uma nova faixa.
-                </p>
+                <div className="rounded-2xl border border-dashed border-zinc-800 p-8 text-center">
+                  <p className="text-sm font-bold text-white">Nenhuma música selecionada para revisão</p>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    Escolha uma música processada no catálogo ao lado ou envie uma nova faixa.
+                  </p>
+                </div>
               ) : (
                 <LyricsSyncStudio
                   trackId={selectedTrack.id}
@@ -1551,7 +2058,7 @@ export function ComposerPortalClient() {
           {activeTab === 'publish' && (
             <form onSubmit={(e) => void handlePublishTrack(e)} className="space-y-4">
               {!selectedTrack ? (
-                <p className="text-sm text-zinc-400">Selecione uma faixa primeiro.</p>
+                <p className="text-sm text-zinc-400">Selecione uma faixa no catálogo ao lado.</p>
               ) : (
                 <>
                   <div className="space-y-2">
@@ -1576,7 +2083,7 @@ export function ComposerPortalClient() {
                         <input
                           type="text"
                           required
-                          placeholder="UUID do perfil ou e-mail do coautor"
+                          placeholder="E-mail do titular ou UUID do perfil"
                           value={row.recipient}
                           onChange={(e) =>
                             setSplits((prev) =>
@@ -1585,7 +2092,7 @@ export function ComposerPortalClient() {
                               ),
                             )
                           }
-                          className="col-span-8 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white"
+                          className="col-span-8 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-500"
                         />
                         <input
                           type="number"
@@ -1642,14 +2149,14 @@ export function ComposerPortalClient() {
                         placeholder="Quem enviou / titular responsável *"
                         value={publishOriginBy}
                         onChange={(e) => setPublishOriginBy(e.target.value)}
-                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white"
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white placeholder:text-zinc-500"
                       />
                       <input
                         type="text"
                         placeholder="Observação / referência de autorização (opcional)"
                         value={publishOriginNotes}
                         onChange={(e) => setPublishOriginNotes(e.target.value)}
-                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white sm:col-span-2"
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white placeholder:text-zinc-600 sm:col-span-2"
                       />
                     </div>
                   </div>

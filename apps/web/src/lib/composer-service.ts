@@ -189,8 +189,6 @@ export class ComposerPortalService {
 
     if (this.persistToDisk) {
       this.hydrateFromDisk();
-    } else {
-      this.seedDemoTrack();
     }
   }
 
@@ -248,10 +246,6 @@ export class ComposerPortalService {
     const recoveredOrphans = this.recoverOrphanedTracksFromDisk();
     if (recoveredOrphans > 0) {
       this.persistState();
-    }
-
-    if (this.tracks.size === 0 && this.tombstones.size === 0) {
-      this.seedDemoTrack();
     }
   }
 
@@ -579,75 +573,6 @@ export class ComposerPortalService {
     this.persistState();
   }
 
-  private seedDemoTrack(): void {
-    const demoTrackId = '55555555-5555-4555-8555-555555555505';
-    const rawLyrics = [
-      'Luz da varanda clareou o meu violao',
-      'Essa moda nova vai tocar no coracao',
-      'Refrao: Canta mais alto que a mesa pediu bis',
-      'Hoje o compositor tambem e feliz',
-    ].join('\n');
-
-    const nowIso = new Date().toISOString();
-    this.tracks.set(demoTrackId, {
-      id: demoTrackId,
-      ownerId: 'composer-demo-1',
-      title: 'Moda da Varanda (Em Revisão)',
-      artistDisplay: 'João da Viola',
-      composerHandle: '@joaodaviola',
-      genre: 'Sertanejo / Modão',
-      language: 'pt-BR',
-      sourceUrl: null,
-      isOriginal: true,
-      defaultPitchSemitones: 0,
-      musicalKey: 'Sol Maior (G)',
-      detectedMusicalKey: 'Sol Maior (G)',
-      detectedBpm: 92,
-      waveformPeaks: null,
-      alignmentMethod: null,
-      syncReport: null,
-      hasRealAudio: false,
-      rawLyricsText: rawLyrics,
-      hasSeparateInstrumental: false,
-      providedInstrumentalKey: null,
-      processingProgress: null,
-      status: 'ready_for_review',
-      durationMs: 180_000,
-      lufsIntegrated: TARGET_LOUDNESS_LUFS,
-      truePeakDbtp: TARGET_TRUE_PEAK_DBTP,
-      rawAudioKey: `raw/composer-demo-1/${demoTrackId}/moda-da-varanda.wav`,
-      instrumentalKey: `tracks/${demoTrackId}/instrumental.m4a`,
-      vocalsKey: `tracks/${demoTrackId}/vocals.m4a`,
-      lyricsKey: `tracks/${demoTrackId}/lyrics.json`,
-      coverKey: null,
-      verticalVideoKey: null,
-      verticalVideoStatus: 'idle',
-      origin: null,
-      lyrics: buildSimulatedLyricsDocument(demoTrackId, rawLyrics, 180_000),
-      splits: [
-        {
-          recipientProfileId: '11111111-1111-4111-8111-111111111111',
-          shareBps: 10_000,
-        },
-      ],
-      contract: null,
-      jobs: [
-        {
-          id: 'job-seed-1',
-          trackId: demoTrackId,
-          jobType: 'stem_and_align',
-          status: 'succeeded',
-          fingerprintProvider: 'acrcloud',
-          createdAt: nowIso,
-          finishedAt: nowIso,
-        },
-      ],
-      catalogVersion: 1,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
-  }
-
   listTracks(ownerId?: string): ComposerTrackRecord[] {
     const all = Array.from(this.tracks.values());
     const filtered = ownerId ? all.filter((t) => t.ownerId === ownerId) : all;
@@ -730,8 +655,12 @@ export class ComposerPortalService {
   createTrackDraft(
     ownerId: string,
     input: CreateTrackInput,
-    composerHandle = '@compositor',
+    composerHandle = '',
     language = 'auto',
+    socialLinks?: {
+      spotify?: string | null;
+      tiktok?: string | null;
+    },
   ) {
     const trackId = randomUUID();
     const safeName = input.uploadFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -752,17 +681,47 @@ export class ComposerPortalService {
       });
     }
 
+    const normalizedHandle = normalizeInstagramHandle(composerHandle);
+    const spotify = socialLinks?.spotify?.trim() || undefined;
+    const tiktok = socialLinks?.tiktok?.trim() || undefined;
+    const instagram = normalizedHandle
+      ? `https://instagram.com/${normalizedHandle.replace(/^@/, '')}`
+      : undefined;
+
+    if (input.artistDisplay.trim().length >= 2) {
+      try {
+        getArtistDirectoryService().upsertArtist({
+          name: input.artistDisplay,
+          instagramHandle: normalizedHandle,
+          spotifyUrl: spotify ?? '',
+          tiktokUrl: tiktok ?? '',
+          genre: input.genre,
+          isOriginal: input.isOriginal ?? true,
+        });
+      } catch {
+        // Não bloqueia criação do rascunho caso o diretório local falhe
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const record: ComposerTrackRecord = {
       id: trackId,
       ownerId,
       title: input.title,
       artistDisplay: input.artistDisplay,
-      composerHandle,
+      composerHandle: normalizedHandle,
       genre: input.genre,
       language: language.trim() || 'auto',
       sourceUrl: null,
       isOriginal: input.isOriginal ?? true,
+      socialLinks:
+        instagram || spotify || tiktok
+          ? {
+              instagram,
+              spotify,
+              tiktok,
+            }
+          : undefined,
       defaultPitchSemitones: 0,
       musicalKey: input.musicalKey?.trim() || 'Original',
       detectedMusicalKey: null,

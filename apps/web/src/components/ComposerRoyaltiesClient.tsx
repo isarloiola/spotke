@@ -64,8 +64,8 @@ const PAYOUT_STATUS_LABELS: Record<string, string> = {
 
 export function ComposerRoyaltiesClient() {
   const [data, setData] = useState<DashboardResponse | null>(null);
-  const [pixKey, setPixKey] = useState('joaodaviola@pix.com.br');
-  const [amountReais, setAmountReais] = useState('50.00');
+  const [pixKey, setPixKey] = useState('');
+  const [amountReais, setAmountReais] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -232,23 +232,31 @@ export function ComposerRoyaltiesClient() {
             <h2 className="text-base font-extrabold text-white">Solicitar Repasse via Pix</h2>
             <form onSubmit={(e) => void handleRequestPayout(e)} className="space-y-3">
               <div>
-                <label className="mb-1 block text-xs text-zinc-400">Chave Pix (CPF, e-mail ou aleatória)</label>
+                <label htmlFor="pix-key-input" className="mb-1 block text-xs text-zinc-400">
+                  Chave Pix (CPF, e-mail, telefone ou aleatória)
+                </label>
                 <input
+                  id="pix-key-input"
                   type="text"
                   required
+                  placeholder="Chave Pix (e-mail, CPF/CNPJ, telefone ou aleatória)"
                   value={pixKey}
                   onChange={(e) => setPixKey(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder:text-zinc-500"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs text-zinc-400">Valor do saque (R$)</label>
+                <label htmlFor="pix-amount-input" className="mb-1 block text-xs text-zinc-400">
+                  Valor do saque (R$)
+                </label>
                 <input
+                  id="pix-amount-input"
                   type="text"
                   required
+                  placeholder="0,00"
                   value={amountReais}
                   onChange={(e) => setAmountReais(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder:text-zinc-500"
                 />
               </div>
               <button

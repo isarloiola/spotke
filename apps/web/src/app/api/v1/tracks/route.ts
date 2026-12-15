@@ -22,11 +22,19 @@ export async function POST(request: Request) {
     const composerHandle =
       typeof body?.composerHandle === 'string' && body.composerHandle.trim()
         ? body.composerHandle.trim()
-        : '@compositor';
+        : '';
     const language =
       typeof body?.language === 'string' && body.language.trim()
         ? body.language.trim()
         : 'auto';
+    const spotifyUrl =
+      typeof body?.spotifyUrl === 'string' && body.spotifyUrl.trim()
+        ? body.spotifyUrl.trim()
+        : null;
+    const tiktokUrl =
+      typeof body?.tiktokUrl === 'string' && body.tiktokUrl.trim()
+        ? body.tiktokUrl.trim()
+        : null;
 
     const service = getComposerPortalService();
     const created = service.createTrackDraft(
@@ -34,6 +42,10 @@ export async function POST(request: Request) {
       input,
       composerHandle,
       language,
+      {
+        spotify: spotifyUrl,
+        tiktok: tiktokUrl,
+      },
     );
     return jsonCreated(created);
   } catch (err) {
