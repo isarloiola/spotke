@@ -134,6 +134,24 @@ describe('DualStemKaraokeEngine e faixas piloto', () => {
     await engine.dispose();
   });
 
+  it('reproduz normalmente faixas com apenas instrumental (sem guide-vocal.m4a)', async () => {
+    const mock = createMockAudioContext();
+    const engine = new DualStemKaraokeEngine({
+      createAudioContext: () => mock.ctx,
+    });
+
+    await engine.loadStems(new ArrayBuffer(64), null);
+    expect(engine.getState().status).toBe('ready');
+    expect(engine.getState().durationMs).toBe(24_000);
+
+    await engine.play();
+    expect(mock.sources).toHaveLength(1);
+    mock.advanceTime(2.02);
+    expect(engine.getCurrentTimeMs()).toBe(2000);
+
+    await engine.dispose();
+  });
+
   it('gera faixas demo piloto incluindo música completa de 2m24s (144s) e stems de fallback', () => {
     const demos = buildDemoPilotTracks();
     expect(demos).toHaveLength(4);

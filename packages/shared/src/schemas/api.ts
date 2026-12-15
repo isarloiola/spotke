@@ -9,6 +9,7 @@ import {
   PITCH_MIN_SEMITONES,
 } from '../constants.js';
 import { lyricsDocumentSchema } from './lyrics.js';
+import { trackOriginSchema } from '../package/manifest.js';
 
 export const createTrackInputSchema = z.object({
   title: z.string().trim().min(1, 'Título obrigatório').max(160),
@@ -51,6 +52,7 @@ export const createTrackInputSchema = z.object({
     .max(PITCH_MAX_SEMITONES)
     .default(0),
   musicalKey: z.string().trim().max(24).optional(),
+  origin: trackOriginSchema.optional(),
 });
 
 export const trackSplitInputSchema = z
@@ -78,6 +80,7 @@ export const publishTrackInputSchema = z
       }),
     }),
     splits: z.array(trackSplitInputSchema).min(1, 'Informe ao menos 1 titular nos splits'),
+    origin: trackOriginSchema.optional(),
   })
   .superRefine((data, ctx) => {
     const totalBps = data.splits.reduce((acc, s) => acc + s.shareBps, 0);
@@ -116,6 +119,7 @@ export const updateLyricsInputSchema = z.object({
     .max(PITCH_MAX_SEMITONES)
     .optional(),
   musicalKey: z.string().trim().max(24).optional(),
+  origin: trackOriginSchema.optional(),
 });
 
 export const authRegisterInputSchema = z.object({

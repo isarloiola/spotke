@@ -180,7 +180,7 @@ export class DualStemKaraokeEngine {
     return ctx;
   }
 
-  async loadStems(instrumentalData: ArrayBuffer, vocalsData: ArrayBuffer): Promise<void> {
+  async loadStems(instrumentalData: ArrayBuffer, vocalsData?: ArrayBuffer | null): Promise<void> {
     this.stopSourcesOnly();
     this.status = 'loading';
     this.offsetMs = 0;
@@ -188,14 +188,15 @@ export class DualStemKaraokeEngine {
     this.emitState();
 
     const ctx = await this.ensureGraph();
+    const hasVocals = Boolean(vocalsData && vocalsData.byteLength > 0);
     const [instBuf, vocBuf] = await Promise.all([
       ctx.decodeAudioData(instrumentalData.slice(0)),
-      ctx.decodeAudioData(vocalsData.slice(0)),
+      hasVocals && vocalsData ? ctx.decodeAudioData(vocalsData.slice(0)) : Promise.resolve(null),
     ]);
 
     this.instrumentalBuffer = instBuf;
     this.vocalsBuffer = vocBuf;
-    this.durationMs = Math.round(Math.max(instBuf.duration, vocBuf.duration) * 1000);
+    this.durationMs = Math.round(Math.max(instBuf.duration, vocBuf?.duration ?? 0) * 1000);
     this.offsetMs = 0;
     this.status = 'ready';
     this.emitState();
@@ -209,7 +210,7 @@ export class DualStemKaraokeEngine {
   }
 
   async play(): Promise<void> {
-    if (!this.instrumentalBuffer || !this.vocalsBuffer) {
+    if (!this.instrumentalBuffer) {
       throw new Error('Nenhuma música carregada no motor de áudio.');
     }
     if (this.status === 'playing') return;
@@ -226,12 +227,16 @@ export class DualStemKaraokeEngine {
     this.stopSourcesOnly();
 
     const instSrc = ctx.createBufferSource();
-    const vocSrc = ctx.createBufferSource();
     instSrc.buffer = this.instrumentalBuffer;
-    vocSrc.buffer = this.vocalsBuffer;
+    const vocSrc = this.vocalsBuffer ? ctx.createBufferSource() : null;
+    if (vocSrc && this.vocalsBuffer) {
+      vocSrc.buffer = this.vocalsBuffer;
+    }
 
-    if (this.instrumentalGain && this.vocalGain) {
+    if (this.instrumentalGain) {
       instSrc.connect(this.instrumentalGain);
+    }
+    if (vocSrc && this.vocalGain) {
       vocSrc.connect(this.vocalGain);
     }
 
@@ -253,7 +258,7 @@ export class DualStemKaraokeEngine {
 
     // Ambos os stems iniciam no mesmo timestamp de hardware para manter sincronismo em fase.
     instSrc.start(startAtSec, offsetSec);
-    vocSrc.start(startAtSec, offsetSec);
+    vocSrc?.start(startAtSec, offsetSec);
 
     this.activeInstrumentalSource = instSrc;
     this.activeVocalsSource = vocSrc;

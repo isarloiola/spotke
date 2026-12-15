@@ -6,6 +6,7 @@ import {
   barDevices,
   barPromotions,
   bars,
+  catalogExports,
   composerEngagementEvents,
   ledgerEntries,
   payoutRequests,
@@ -16,11 +17,12 @@ import {
   royaltyCycles,
   trackContracts,
   trackSplits,
+  trackTombstones,
   tracks,
 } from '../schema/tables.js';
 
 describe('@spotke/db schema e configuração Supavisor', () => {
-  it('expõe todas as 15 tabelas esperadas na arquitetura', () => {
+  it('expõe todas as 17 tabelas esperadas na arquitetura (incluindo .spotke exports/tombstones)', () => {
     const tableNames = [
       profiles,
       bars,
@@ -37,6 +39,8 @@ describe('@spotke/db schema e configuração Supavisor', () => {
       royaltyBarPools,
       ledgerEntries,
       payoutRequests,
+      trackTombstones,
+      catalogExports,
     ].map((t) => getTableName(t));
 
     expect(tableNames).toEqual([
@@ -55,6 +59,8 @@ describe('@spotke/db schema e configuração Supavisor', () => {
       'royalty_bar_pools',
       'ledger_entries',
       'payout_requests',
+      'track_tombstones',
+      'catalog_exports',
     ]);
   });
 

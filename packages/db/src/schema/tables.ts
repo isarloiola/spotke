@@ -19,10 +19,12 @@ import {
   engagementPlatformEnum,
   fingerprintProviderEnum,
   ledgerEntryTypeEnum,
+  packageExportModeEnum,
   payoutStatusEnum,
   queueItemStatusEnum,
   royaltyCycleStatusEnum,
   subscriptionStatusEnum,
+  trackRightsSourceEnum,
   trackStatusEnum,
   userRoleEnum,
 } from './enums.js';
@@ -138,6 +140,7 @@ export const tracks = pgTable(
     artistDisplay: text('artist_display').notNull(),
     genre: text('genre').notNull(),
     isOriginal: boolean('is_original').notNull().default(true),
+    musicalKey: text('musical_key'),
     durationMs: integer('duration_ms'),
     lufsIntegrated: real('lufs_integrated'),
     truePeakDbtp: real('true_peak_dbtp'),
@@ -146,7 +149,12 @@ export const tracks = pgTable(
     instrumentalKey: text('instrumental_key'),
     vocalsKey: text('vocals_key'),
     lyricsKey: text('lyrics_key'),
+    coverKey: text('cover_key'),
     verticalVideoKey: text('vertical_video_key'),
+    originUploadedBy: text('origin_uploaded_by'),
+    originRightsSource: trackRightsSourceEnum('origin_rights_source'),
+    originAuthorizedAt: timestamp('origin_authorized_at', { withTimezone: true }),
+    originNotes: text('origin_notes'),
     catalogVersion: integer('catalog_version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -391,5 +399,41 @@ export const ledgerEntries = pgTable(
   (table) => [
     index('ledger_entries_profile_available_idx').on(table.profileId, table.availableAt),
     check('ledger_entries_nonzero_amount_check', sql`${table.amountCents} <> 0`),
+  ],
+);
+
+/** 16. Tombstones de faixas removidas para propagação em pacotes delta .spotke. */
+export const trackTombstones = pgTable('track_tombstones', {
+  trackId: uuid('track_id').primaryKey(),
+  trackVersion: integer('track_version').notNull().default(1),
+  reason: text('reason'),
+  removedAt: timestamp('removed_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export interface CatalogExportTrackSummaryJson {
+  trackId: string;
+  trackVersion: number;
+  title: string;
+}
+
+/** 17. Histórico de pacotes .spotke exportados (viabiliza delta e auditoria por bar). */
+export const catalogExports = pgTable(
+  'catalog_exports',
+  {
+    id: uuid('id').primaryKey(),
+    targetBarId: uuid('target_bar_id').references(() => bars.id, { onDelete: 'set null' }),
+    catalogVersion: integer('catalog_version').notNull(),
+    mode: packageExportModeEnum('mode').notNull().default('full'),
+    createdBy: text('created_by').notNull(),
+    includedTracks: jsonb('included_tracks').$type<CatalogExportTrackSummaryJson[]>().notNull().default([]),
+    tombstoneTrackIds: jsonb('tombstone_track_ids').$type<string[]>().notNull().default([]),
+    trackCount: integer('track_count').notNull().default(0),
+    tombstoneCount: integer('tombstone_count').notNull().default(0),
+    fileSizeBytes: bigint('file_size_bytes', { mode: 'bigint' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('catalog_exports_bar_version_idx').on(table.targetBarId, table.catalogVersion),
+    check('catalog_exports_size_nonnegative_check', sql`${table.fileSizeBytes} >= 0`),
   ],
 );
