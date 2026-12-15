@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { type Dirent, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
 import {
   lyricsDocumentSchema,
   publishTrackInputSchema,
@@ -18,8 +20,10 @@ import {
 import {
   getArtistDirectoryService,
   normalizeInstagramHandle,
+  type ArtistProfileRecord,
 } from './artist-directory';
 import { type BarOperationsService, DomainError, getBarOperationsService } from './bar-service';
+import { normalizeSearchText } from './catalog-search';
 import {
   buildSimulatedLyricsDocument,
   dispatchAudioPipelineJob,
@@ -34,6 +38,7 @@ import {
 import {
   deleteLocalTrackMedia,
   findLocalGpuWorkerPaths,
+  getLocalMediaRoot,
   getLocalMediaSize,
   hasLocalMediaFile,
   saveLocalMediaFile,
@@ -240,9 +245,270 @@ export class ComposerPortalService {
       }
     }
 
+    const recoveredOrphans = this.recoverOrphanedTracksFromDisk();
+    if (recoveredOrphans > 0) {
+      this.persistState();
+    }
+
     if (this.tracks.size === 0 && this.tombstones.size === 0) {
       this.seedDemoTrack();
     }
+  }
+
+  private findRawAudioForTrack(
+    mediaRoot: string,
+    trackId: string,
+  ): { ownerId: string; filename: string; rawAudioKey: string } | null {
+    const rawRoot = path.join(mediaRoot, 'raw');
+    if (!existsSync(rawRoot)) return null;
+
+    try {
+      const ownerEntries = readdirSync(rawRoot, { withFileTypes: true });
+      for (const ownerEntry of ownerEntries) {
+        if (!ownerEntry.isDirectory() || !/^[a-zA-Z0-9._-]+$/.test(ownerEntry.name)) continue;
+        const candidateDir = path.join(rawRoot, ownerEntry.name, trackId);
+        if (!existsSync(candidateDir)) continue;
+        const files = readdirSync(candidateDir, { withFileTypes: true });
+        const audioFile = files.find(
+          (f) => f.isFile() && !f.name.endsWith('.tmp') && !f.name.endsWith('.part'),
+        );
+        if (audioFile && /^[a-zA-Z0-9._-]+$/.test(audioFile.name)) {
+          return {
+            ownerId: ownerEntry.name,
+            filename: audioFile.name,
+            rawAudioKey: `raw/${ownerEntry.name}/${trackId}/${audioFile.name}`,
+          };
+        }
+      }
+    } catch {
+      return null;
+    }
+
+    return null;
+  }
+
+  private inferRecoveredTrackMetadata(
+    trackId: string,
+    rawFilename: string | null,
+    lyrics: LyricsDocument,
+  ): {
+    title: string;
+    artistDisplay: string;
+    composerHandle: string;
+    genre: string;
+    isOriginal: boolean;
+    socialLinks?: ComposerTrackRecord['socialLinks'];
+  } {
+    const cleanFilename = (rawFilename ?? '')
+      .replace(/\.[^.]+$/, '')
+      .replace(/downloaded[_\s-]+by[_\s-]+.+$/i, '')
+      .replace(/\b(clipe\s+oficial|official\s+video|lyric\s+video|audio\s+oficial|ao\s+vivo)\b/gi, ' ')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const artists = getArtistDirectoryService().searchLocal('', 200);
+    const normalizedFilename = normalizeSearchText(cleanFilename);
+    let matchedArtist: ArtistProfileRecord | undefined;
+
+    if (normalizedFilename) {
+      const sortedArtists = [...artists].sort(
+        (a, b) => b.normalizedName.length - a.normalizedName.length,
+      );
+      matchedArtist = sortedArtists.find(
+        (artist) => artist.normalizedName && normalizedFilename.includes(artist.normalizedName),
+      );
+    }
+
+    let titleCandidate = cleanFilename;
+    if (matchedArtist && titleCandidate) {
+      const escapedTokens = matchedArtist.normalizedName
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      if (escapedTokens.length > 0) {
+        const pattern = new RegExp(`\\b${escapedTokens.join('\\s+')}\\b`, 'gi');
+        titleCandidate = titleCandidate.replace(pattern, ' ').replace(/\s+/g, ' ').trim();
+      }
+    }
+
+    if (titleCandidate && titleCandidate === titleCandidate.toUpperCase()) {
+      titleCandidate = titleCandidate
+        .toLowerCase()
+        .replace(/\b\w/g, (ch) => ch.toUpperCase());
+    }
+
+    const firstLyricLine = lyrics.lines[0]?.text?.trim() ?? '';
+    const title =
+      titleCandidate.length >= 2
+        ? titleCandidate.slice(0, 140)
+        : firstLyricLine.length >= 2
+          ? firstLyricLine.slice(0, 60)
+          : `Faixa recuperada (${trackId.slice(0, 8)})`;
+
+    if (matchedArtist) {
+      const handle = normalizeInstagramHandle(matchedArtist.instagramHandle) || '@compositor';
+      return {
+        title,
+        artistDisplay: matchedArtist.name,
+        composerHandle: handle,
+        genre: matchedArtist.genre || 'Gospel / Worship',
+        isOriginal: matchedArtist.isOriginal,
+        socialLinks: {
+          instagram: handle ? `https://instagram.com/${handle.replace(/^@/, '')}` : undefined,
+          spotify: matchedArtist.spotifyUrl || undefined,
+          tiktok: matchedArtist.tiktokUrl || undefined,
+        },
+      };
+    }
+
+    return {
+      title,
+      artistDisplay: 'Artista Recuperado',
+      composerHandle: '@compositor',
+      genre: 'Sertanejo / Modão',
+      isOriginal: false,
+    };
+  }
+
+  private recoverOrphanedTracksFromDisk(): number {
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    if (isTestEnv && !this.mediaRoot) {
+      return 0;
+    }
+
+    const mediaRoot = path.resolve(this.mediaRoot ?? getLocalMediaRoot());
+    const tracksDir = path.join(mediaRoot, 'tracks');
+    if (!existsSync(tracksDir)) {
+      return 0;
+    }
+
+    let recoveredCount = 0;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(tracksDir, { withFileTypes: true });
+    } catch {
+      return 0;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const trackId = entry.name;
+      if (!/^[a-zA-Z0-9._-]+$/.test(trackId)) continue;
+      if (this.tracks.has(trackId) || this.tombstones.has(trackId)) continue;
+
+      const trackDir = path.join(tracksDir, trackId);
+      const analysisPath = path.join(trackDir, 'analysis.json');
+      const instrumentalPath = path.join(trackDir, 'instrumental.m4a');
+      if (!existsSync(analysisPath) || !existsSync(instrumentalPath)) continue;
+
+      let parsed: Partial<LocalGpuAnalysisResult>;
+      try {
+        const rawJson = readFileSync(analysisPath, 'utf8').replace(/^\uFEFF/, '');
+        parsed = JSON.parse(rawJson) as Partial<LocalGpuAnalysisResult>;
+      } catch {
+        continue;
+      }
+
+      const lyricsParsed = lyricsDocumentSchema.safeParse({
+        ...(parsed.lyrics ?? {}),
+        trackId,
+      });
+      if (!lyricsParsed.success) continue;
+
+      const lyrics = lyricsParsed.data;
+      const rawLyricsPath = path.join(trackDir, 'raw_lyrics.txt');
+      let rawLyricsText = lyrics.lines.map((line) => line.text).join('\n');
+      if (existsSync(rawLyricsPath)) {
+        try {
+          const text = readFileSync(rawLyricsPath, 'utf8').replace(/^\uFEFF/, '').trim();
+          if (text.length > 0) {
+            rawLyricsText = text;
+          }
+        } catch {
+          // Usa fallback montado a partir das linhas sincronizadas
+        }
+      }
+
+      const hasVocals = existsSync(path.join(trackDir, 'vocals.m4a'));
+      const hasCover = existsSync(path.join(trackDir, 'cover.jpg'));
+      const rawAudioInfo = this.findRawAudioForTrack(mediaRoot, trackId);
+      const inferred = this.inferRecoveredTrackMetadata(
+        trackId,
+        rawAudioInfo?.filename ?? null,
+        lyrics,
+      );
+
+      const fileStat = statSync(analysisPath);
+      const updatedAt = fileStat.mtime.toISOString();
+      const createdAt =
+        fileStat.birthtimeMs > 0 && fileStat.birthtimeMs <= fileStat.mtimeMs
+          ? fileStat.birthtime.toISOString()
+          : updatedAt;
+
+      const detectedMusicalKey =
+        typeof parsed.detectedMusicalKey === 'string' && parsed.detectedMusicalKey.trim()
+          ? parsed.detectedMusicalKey.trim()
+          : 'Do Maior (C)';
+
+      const record: ComposerTrackRecord = {
+        id: trackId,
+        ownerId: rawAudioInfo?.ownerId ?? 'composer-demo-1',
+        title: inferred.title,
+        artistDisplay: inferred.artistDisplay,
+        composerHandle: inferred.composerHandle,
+        genre: inferred.genre,
+        language:
+          typeof parsed.language === 'string' && parsed.language.trim()
+            ? parsed.language.trim()
+            : lyrics.language || 'pt-BR',
+        isOriginal: inferred.isOriginal,
+        socialLinks: inferred.socialLinks,
+        defaultPitchSemitones: 0,
+        musicalKey: detectedMusicalKey,
+        detectedMusicalKey,
+        detectedBpm: typeof parsed.detectedBpm === 'number' ? parsed.detectedBpm : null,
+        waveformPeaks: Array.isArray(parsed.waveformPeaks) ? parsed.waveformPeaks : null,
+        alignmentMethod: typeof parsed.alignmentMethod === 'string' ? parsed.alignmentMethod : null,
+        syncReport: parsed.syncReport ?? null,
+        hasRealAudio: true,
+        rawLyricsText,
+        hasSeparateInstrumental: false,
+        providedInstrumentalKey: null,
+        processingProgress: {
+          stage: 'completed',
+          percent: 100,
+          message: 'Faixa recuperada automaticamente do disco local (áudio e letra preservados).',
+          usedGpu: Boolean(parsed.usedGpu),
+        },
+        status: 'ready_for_review',
+        durationMs: typeof parsed.durationMs === 'number' ? parsed.durationMs : lyrics.durationMs,
+        lufsIntegrated:
+          typeof parsed.lufsIntegrated === 'number' ? parsed.lufsIntegrated : TARGET_LOUDNESS_LUFS,
+        truePeakDbtp:
+          typeof parsed.truePeakDbtp === 'number' ? parsed.truePeakDbtp : TARGET_TRUE_PEAK_DBTP,
+        rawAudioKey: rawAudioInfo?.rawAudioKey ?? null,
+        instrumentalKey: `tracks/${trackId}/instrumental.m4a`,
+        vocalsKey: hasVocals ? `tracks/${trackId}/vocals.m4a` : null,
+        lyricsKey: `tracks/${trackId}/lyrics.json`,
+        coverKey: hasCover ? `tracks/${trackId}/cover.jpg` : null,
+        verticalVideoKey: null,
+        verticalVideoStatus: 'idle',
+        origin: null,
+        lyrics,
+        splits: [],
+        contract: null,
+        jobs: [],
+        catalogVersion: 1,
+        createdAt,
+        updatedAt,
+      };
+
+      this.tracks.set(trackId, record);
+      recoveredCount += 1;
+    }
+
+    return recoveredCount;
   }
 
   persistState(): void {

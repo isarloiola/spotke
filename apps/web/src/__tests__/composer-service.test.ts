@@ -1,9 +1,12 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   ArtistDirectoryService,
   normalizeInstagramHandle,
 } from '../lib/artist-directory';
-import { getBarOperationsService } from '../lib/bar-service';
+import { BarOperationsService, getBarOperationsService } from '../lib/bar-service';
 import {
   buildDigitalContractText,
   ComposerPortalService,
@@ -297,5 +300,117 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
 
     expect(published.status).toBe('published');
     expect(published.origin?.notes).toBe('Termo assinado nº 42');
+  });
+
+  it('recupera automaticamente faixas já processadas em media/tracks sem ressuscitar tombstones', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'spotke-recover-'));
+    try {
+      const stateFilePath = path.join(root, 'studio-state.json');
+      const mediaRoot = path.join(root, 'media');
+      const recoveredId = '913dd240-5f5c-4cf5-ba2f-ec6bfa038b96';
+      const tombstonedId = '293c3846-3776-461a-8720-91d2117be261';
+
+      writeFileSync(
+        stateFilePath,
+        JSON.stringify(
+          {
+            version: 1,
+            nextCatalogVersion: 2,
+            tracks: [],
+            tombstones: [
+              {
+                trackId: tombstonedId,
+                trackVersion: 2,
+                removedAt: '2026-12-14T10:00:00.000Z',
+                reason: 'Removida pelo compositor',
+              },
+            ],
+            exports: [],
+            customBars: [],
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+
+      for (const id of [recoveredId, tombstonedId]) {
+        const trackDir = path.join(mediaRoot, 'tracks', id);
+        mkdirSync(trackDir, { recursive: true });
+        writeFileSync(path.join(trackDir, 'instrumental.m4a'), Buffer.from('FAKE_INST'));
+        writeFileSync(path.join(trackDir, 'vocals.m4a'), Buffer.from('FAKE_VOC'));
+        writeFileSync(path.join(trackDir, 'raw_lyrics.txt'), 'A porta da casa mais simples\nÉ Você', 'utf8');
+        writeFileSync(
+          path.join(trackDir, 'analysis.json'),
+          JSON.stringify({
+            trackId: id,
+            durationMs: 436847,
+            lufsIntegrated: -14,
+            truePeakDbtp: -4.75,
+            detectedMusicalKey: 'Do Maior (C)',
+            detectedBpm: 92,
+            waveformPeaks: [0.1, 0.5, 0.8],
+            alignmentMethod: 'whisper-verified-align',
+            usedGpu: true,
+            lyrics: {
+              schemaVersion: 1,
+              trackId: id,
+              language: 'pt-BR',
+              durationMs: 436847,
+              instrumentalBreaks: [],
+              lines: [
+                {
+                  index: 0,
+                  startMs: 16900,
+                  endMs: 20480,
+                  text: 'A porta da casa mais simples',
+                  words: [{ text: 'A', t0: 16900, t1: 17100 }],
+                },
+              ],
+            },
+          }),
+          'utf8',
+        );
+      }
+
+      const rawDir = path.join(mediaRoot, 'raw', 'composer-demo-1', recoveredId);
+      mkdirSync(rawDir, { recursive: true });
+      writeFileSync(
+        path.join(rawDir, '__TUDO_SOBRE_VOC___MORADA_CLIPE_OFICIAL.mp3'),
+        Buffer.from('FAKE_MP3'),
+      );
+
+      const service = new ComposerPortalService({
+        persistToDisk: true,
+        stateFilePath,
+        mediaRoot,
+        barService: new BarOperationsService(),
+      });
+
+      const list = service.listTracks();
+      expect(list.some((t) => t.id === recoveredId)).toBe(true);
+      expect(list.some((t) => t.id === tombstonedId)).toBe(false);
+
+      const recovered = service.getTrackById(recoveredId);
+      expect(recovered.status).toBe('ready_for_review');
+      expect(recovered.hasRealAudio).toBe(true);
+      expect(recovered.artistDisplay).toBe('MORADA');
+      expect(recovered.composerHandle).toBe('@moradaoficial');
+      expect(recovered.instrumentalKey).toBe(`tracks/${recoveredId}/instrumental.m4a`);
+      expect(recovered.vocalsKey).toBe(`tracks/${recoveredId}/vocals.m4a`);
+      expect(recovered.rawAudioKey).toBe(
+        `raw/composer-demo-1/${recoveredId}/__TUDO_SOBRE_VOC___MORADA_CLIPE_OFICIAL.mp3`,
+      );
+      expect(recovered.lyrics?.lines).toHaveLength(1);
+      expect(existsSync(stateFilePath)).toBe(true);
+
+      const saved = JSON.parse(readFileSync(stateFilePath, 'utf8')) as {
+        tracks: Array<{ id: string }>;
+      };
+      expect(saved.tracks.some((t) => t.id === recoveredId)).toBe(true);
+      expect(saved.tracks.some((t) => t.id === tombstonedId)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
