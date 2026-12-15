@@ -9,6 +9,7 @@ import {
 } from './worklet/pitch-shifter-worklet.js';
 
 export type EnginePlaybackStatus = 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'ended';
+export type ReverbPreset = 'dry' | 'pub' | 'stage' | 'hall';
 
 export interface EngineCapabilities {
   pitchShiftingAvailable: boolean;
@@ -19,9 +20,12 @@ export interface KaraokeEngineState {
   status: EnginePlaybackStatus;
   currentTimeMs: number;
   durationMs: number;
+  instrumentalGain: number;
   vocalGuideGain: number;
   masterVolume: number;
   pitchSemitones: number;
+  reverbWet: number;
+  reverbPreset: ReverbPreset;
   capabilities: EngineCapabilities;
 }
 
@@ -30,9 +34,49 @@ export interface AudioEngineOptions {
   onEnded?: () => void;
 }
 
+function clampRange(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
 function clampUnit(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(1, value));
+  return clampRange(value, 0, 1);
+}
+
+const REVERB_PRESET_PARAMS: Record<Exclude<ReverbPreset, 'dry'>, { durationSec: number; decay: number }> = {
+  pub: { durationSec: 0.95, decay: 3.2 },
+  stage: { durationSec: 1.6, decay: 2.5 },
+  hall: { durationSec: 2.4, decay: 2.1 },
+};
+
+function buildSyntheticImpulseResponse(ctx: AudioContext, preset: ReverbPreset): AudioBuffer | null {
+  if (preset === 'dry' || typeof ctx.createBuffer !== 'function') {
+    return null;
+  }
+  const params = REVERB_PRESET_PARAMS[preset];
+  const sampleRate = ctx.sampleRate && ctx.sampleRate > 0 ? ctx.sampleRate : 44100;
+  const length = Math.max(1, Math.floor(sampleRate * params.durationSec));
+  const buffer = ctx.createBuffer(2, length, sampleRate);
+  const preDelaySamples = Math.floor(sampleRate * 0.012);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const channelData = buffer.getChannelData(ch);
+    let seed = (ch + 1) * 2654435761;
+    for (let i = 0; i < length; i++) {
+      // Gerador LCG determinístico para evitar dependência de aleatoriedade externa nos testes
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const white = (seed / 0xffffffff) * 2 - 1;
+      if (i < preDelaySamples) {
+        channelData[i] = white * (i / Math.max(1, preDelaySamples)) * 0.15;
+      } else {
+        const t = (i - preDelaySamples) / Math.max(1, length - preDelaySamples);
+        const envelope = Math.pow(1 - t, params.decay);
+        channelData[i] = white * envelope * 0.65;
+      }
+    }
+  }
+
+  return buffer;
 }
 
 /**
@@ -49,6 +93,9 @@ export class DualStemKaraokeEngine {
   private instrumentalGain: GainNode | null = null;
   private vocalGain: GainNode | null = null;
   private mixBus: GainNode | null = null;
+  private dryGain: GainNode | null = null;
+  private wetGain: GainNode | null = null;
+  private convolverNode: ConvolverNode | null = null;
   private masterGain: GainNode | null = null;
   private pitchWorkletNode: AudioWorkletNode | null = null;
   private workletLoaded = false;
@@ -64,9 +111,12 @@ export class DualStemKaraokeEngine {
   private startedAudioCtxTimeSec = 0;
   private playGeneration = 0;
 
+  private instrumentalGainValue = 1;
   private vocalGuideGainValue = 0.25;
   private masterVolumeValue = 0.9;
   private pitchSemitonesValue = 0;
+  private reverbWetValue = 0;
+  private reverbPresetValue: ReverbPreset = 'dry';
   private capabilities: EngineCapabilities = {
     pitchShiftingAvailable: false,
     pitchBackend: 'bypass-fallback',
@@ -97,15 +147,22 @@ export class DualStemKaraokeEngine {
     const instrumentalGain = ctx.createGain();
     const vocalGain = ctx.createGain();
     const mixBus = ctx.createGain();
+    const dryGain = ctx.createGain();
+    const wetGain = ctx.createGain();
     const masterGain = ctx.createGain();
 
-    instrumentalGain.gain.value = 1;
+    instrumentalGain.gain.value = this.instrumentalGainValue;
     vocalGain.gain.value = this.vocalGuideGainValue;
     mixBus.gain.value = 1;
+    const effectiveWet = this.reverbPresetValue === 'dry' ? 0 : this.reverbWetValue;
+    dryGain.gain.value = 1 - effectiveWet * 0.3;
+    wetGain.gain.value = effectiveWet;
     masterGain.gain.value = this.masterVolumeValue;
 
     instrumentalGain.connect(mixBus);
     vocalGain.connect(mixBus);
+
+    let postPitchOutput: AudioNode = mixBus;
 
     // Tenta registrar AudioWorklet pós-mix (economiza CPU e preserva fase entre stems).
     if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
@@ -146,7 +203,7 @@ export class DualStemKaraokeEngine {
         }
 
         mixBus.connect(workletNode);
-        workletNode.connect(masterGain);
+        postPitchOutput = workletNode;
 
         this.pitchWorkletNode = workletNode;
         this.capabilities = {
@@ -155,18 +212,28 @@ export class DualStemKaraokeEngine {
         };
       } catch {
         // Fallback seguro: mantém reprodução dual-stem + controle de guia vocal sem pitch shifting.
-        mixBus.connect(masterGain);
         this.capabilities = {
           pitchShiftingAvailable: false,
           pitchBackend: 'bypass-fallback',
         };
       }
     } else {
-      mixBus.connect(masterGain);
       this.capabilities = {
         pitchShiftingAvailable: false,
         pitchBackend: 'bypass-fallback',
       };
+    }
+
+    postPitchOutput.connect(dryGain);
+    dryGain.connect(masterGain);
+
+    let convolverNode: ConvolverNode | null = null;
+    if (typeof ctx.createConvolver === 'function') {
+      convolverNode = ctx.createConvolver();
+      convolverNode.buffer = buildSyntheticImpulseResponse(ctx, this.reverbPresetValue);
+      postPitchOutput.connect(convolverNode);
+      convolverNode.connect(wetGain);
+      wetGain.connect(masterGain);
     }
 
     masterGain.connect(ctx.destination);
@@ -175,6 +242,9 @@ export class DualStemKaraokeEngine {
     this.instrumentalGain = instrumentalGain;
     this.vocalGain = vocalGain;
     this.mixBus = mixBus;
+    this.dryGain = dryGain;
+    this.wetGain = wetGain;
+    this.convolverNode = convolverNode;
     this.masterGain = masterGain;
 
     return ctx;
@@ -299,11 +369,39 @@ export class DualStemKaraokeEngine {
     this.emitState();
   }
 
+  setInstrumentalGain(gain: number): void {
+    const next = clampRange(gain, 0, 1.25);
+    this.instrumentalGainValue = next;
+    if (this.instrumentalGain && this.ctx) {
+      this.instrumentalGain.gain.setTargetAtTime(next, this.ctx.currentTime, 0.015);
+    }
+    this.emitState();
+  }
+
   setVocalGuideGain(gain: number): void {
     const next = clampUnit(gain);
     this.vocalGuideGainValue = next;
     if (this.vocalGain && this.ctx) {
       this.vocalGain.gain.setTargetAtTime(next, this.ctx.currentTime, 0.015);
+    }
+    this.emitState();
+  }
+
+  setReverb(wet: number, preset?: ReverbPreset): void {
+    const nextWet = clampRange(wet, 0, 0.6);
+    const nextPreset = preset ?? this.reverbPresetValue;
+    const presetChanged = nextPreset !== this.reverbPresetValue;
+
+    this.reverbWetValue = nextWet;
+    this.reverbPresetValue = nextPreset;
+
+    if (this.ctx && this.dryGain && this.wetGain) {
+      if (presetChanged && this.convolverNode) {
+        this.convolverNode.buffer = buildSyntheticImpulseResponse(this.ctx, nextPreset);
+      }
+      const effectiveWet = nextPreset === 'dry' ? 0 : nextWet;
+      this.dryGain.gain.setTargetAtTime(1 - effectiveWet * 0.3, this.ctx.currentTime, 0.02);
+      this.wetGain.gain.setTargetAtTime(effectiveWet, this.ctx.currentTime, 0.02);
     }
     this.emitState();
   }
@@ -340,9 +438,12 @@ export class DualStemKaraokeEngine {
       status: this.status,
       currentTimeMs: this.getCurrentTimeMs(),
       durationMs: this.durationMs,
+      instrumentalGain: this.instrumentalGainValue,
       vocalGuideGain: this.vocalGuideGainValue,
       masterVolume: this.masterVolumeValue,
       pitchSemitones: this.pitchSemitonesValue,
+      reverbWet: this.reverbWetValue,
+      reverbPreset: this.reverbPresetValue,
       capabilities: { ...this.capabilities },
     };
   }
@@ -360,6 +461,9 @@ export class DualStemKaraokeEngine {
     this.stopSourcesOnly();
     this.pitchWorkletNode?.disconnect();
     this.mixBus?.disconnect();
+    this.convolverNode?.disconnect();
+    this.dryGain?.disconnect();
+    this.wetGain?.disconnect();
     this.instrumentalGain?.disconnect();
     this.vocalGain?.disconnect();
     this.masterGain?.disconnect();

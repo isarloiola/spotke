@@ -112,6 +112,49 @@ export type QueueAction =
   | 'cancel'
   | 'move_up';
 
+export type BarReverbPreset = 'dry' | 'pub' | 'stage' | 'hall';
+
+export interface PhysicalMicGuide {
+  micChannelLabel: string;
+  micGainHint: string;
+  micReverbHint: string;
+  notes: string;
+}
+
+export interface BarAudioSettings {
+  barId: string;
+  barSlug: string;
+  musicGain: number;
+  vocalGuideGain: number;
+  reverbWet: number;
+  reverbPreset: BarReverbPreset;
+  pitchSemitones: number;
+  /** Modo experimental: celular do cliente como microfone (WebRTC, com atraso). */
+  phoneMicEnabled: boolean;
+  phoneMicGain: number;
+  physicalMicGuide: PhysicalMicGuide;
+  updatedAt: string;
+}
+
+export interface MicSignalMessage {
+  clientId: string;
+  role: 'phone' | 'player';
+  kind: 'offer' | 'answer' | 'candidate' | 'hangup';
+  data?: unknown;
+}
+
+export interface UpdateBarAudioInput {
+  musicGain?: number;
+  vocalGuideGain?: number;
+  reverbWet?: number;
+  reverbPreset?: BarReverbPreset;
+  pitchSemitones?: number;
+  phoneMicEnabled?: boolean;
+  phoneMicGain?: number;
+  resetDefaults?: boolean;
+  physicalMicGuide?: Partial<PhysicalMicGuide>;
+}
+
 export function hashDeviceToken(rawToken: string): string {
   return createHash('sha256').update(rawToken).digest('hex');
 }
@@ -145,6 +188,7 @@ export class BarOperationsService {
   private readonly devices = new Map<string, BarDeviceRecord>();
   private readonly pairings = new Map<string, PendingPairingRecord>();
   private readonly promotions = new Map<string, PromotionRecord>();
+  private readonly audioSettings = new Map<string, BarAudioSettings>();
   private readonly queue: QueueItemRecord[] = [];
   private readonly playEvents = new Map<string, RecordedPlayEvent>();
   private readonly engagementEvents: EngagementEventRecord[] = [];
@@ -536,6 +580,57 @@ export class BarOperationsService {
     };
   }
 
+  private ensureAudioSettings(bar: BarRecord): BarAudioSettings {
+    // Singleton global pode ter sido criado antes deste campo existir (hot reload)
+    if (!this.audioSettings) {
+      (this as unknown as { audioSettings: Map<string, BarAudioSettings> }).audioSettings =
+        new Map();
+    }
+    const existing = this.audioSettings.get(bar.id);
+    if (existing) {
+      return existing;
+    }
+
+    const created: BarAudioSettings = {
+      barId: bar.id,
+      barSlug: bar.slug,
+      musicGain: 1,
+      vocalGuideGain: 0.25,
+      reverbWet: 0,
+      reverbPreset: 'dry',
+      pitchSemitones: 0,
+      phoneMicEnabled: false,
+      phoneMicGain: 1,
+      physicalMicGuide: {
+        micChannelLabel: 'Canais 1 e 2 (Mic A / Mic B)',
+        micGainHint: 'Ganho de entrada em 12h (sem bater no pico vermelho)',
+        micReverbHint: 'FX / Echo do canal entre 25% e 35% direto na mesa',
+        notes:
+          'Ligue os microfones direto na mesa de som ou caixa ativa com a saída da TV Box para manter latência zero.',
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    this.audioSettings.set(bar.id, created);
+    return created;
+  }
+
+  private resetPitchForNextSinger(barId: string): void {
+    const bar = this.bars.get(barId);
+    if (!bar) return;
+    const settings = this.ensureAudioSettings(bar);
+    if (settings.pitchSemitones === 0) return;
+
+    settings.pitchSemitones = 0;
+    settings.updatedAt = new Date().toISOString();
+    void this.broadcaster.publish(bar.id, 'audio.updated', {
+      reason: 'next_singer_reset',
+      settings: {
+        ...settings,
+        physicalMicGuide: { ...settings.physicalMicGuide },
+      },
+    });
+  }
+
   private promoteNextIfIdle(barId: string): QueueItemRecord | null {
     const alreadyPlaying = this.queue.find(
       (q) => q.barId === barId && q.status === 'playing',
@@ -548,6 +643,7 @@ export class BarOperationsService {
 
     if (!nextQueued) return null;
     nextQueued.status = 'playing';
+    this.resetPitchForNextSinger(barId);
     return nextQueued;
   }
 
@@ -647,6 +743,7 @@ export class BarOperationsService {
           }
         }
         item.status = 'playing';
+        this.resetPitchForNextSinger(item.barId);
         break;
       case 'complete':
         item.status = 'completed';
@@ -952,6 +1049,105 @@ export class BarOperationsService {
       moderationMode: enabled,
     });
     return bar;
+  }
+
+  async relayMicSignal(barSlug: string, msg: MicSignalMessage): Promise<void> {
+    const bar = this.getBarBySlug(barSlug);
+    const settings = this.ensureAudioSettings(bar);
+    if (!settings.phoneMicEnabled && msg.kind !== 'hangup') {
+      throw new DomainError(
+        'O microfone pelo celular está desativado neste bar.',
+        403,
+        'PHONE_MIC_DISABLED',
+      );
+    }
+    await this.broadcaster.publish(bar.id, 'mic.signal', { ...msg });
+  }
+
+  getAudioSettings(barSlug: string): BarAudioSettings {
+    const bar = this.getBarBySlug(barSlug);
+    const current = this.ensureAudioSettings(bar);
+    return {
+      ...current,
+      physicalMicGuide: { ...current.physicalMicGuide },
+    };
+  }
+
+  async updateAudioSettings(
+    barSlug: string,
+    input: UpdateBarAudioInput,
+  ): Promise<BarAudioSettings> {
+    const bar = this.getBarBySlug(barSlug);
+    const current = this.ensureAudioSettings(bar);
+
+    if (input.resetDefaults) {
+      current.musicGain = 1;
+      current.vocalGuideGain = 0.25;
+      current.reverbWet = 0;
+      current.reverbPreset = 'dry';
+      current.pitchSemitones = 0;
+      current.phoneMicGain = 1;
+    }
+
+    if (typeof input.phoneMicEnabled === 'boolean') {
+      current.phoneMicEnabled = input.phoneMicEnabled;
+    }
+
+    if (typeof input.phoneMicGain === 'number' && Number.isFinite(input.phoneMicGain)) {
+      current.phoneMicGain = Math.max(0, Math.min(2, Math.round(input.phoneMicGain * 100) / 100));
+    }
+
+    if (typeof input.musicGain === 'number' && Number.isFinite(input.musicGain)) {
+      current.musicGain = Math.max(0, Math.min(1.25, Math.round(input.musicGain * 100) / 100));
+    }
+
+    if (typeof input.vocalGuideGain === 'number' && Number.isFinite(input.vocalGuideGain)) {
+      current.vocalGuideGain = Math.max(
+        0,
+        Math.min(1, Math.round(input.vocalGuideGain * 100) / 100),
+      );
+    }
+
+    if (typeof input.reverbWet === 'number' && Number.isFinite(input.reverbWet)) {
+      current.reverbWet = Math.max(0, Math.min(0.6, Math.round(input.reverbWet * 100) / 100));
+    }
+
+    if (input.reverbPreset) {
+      current.reverbPreset = input.reverbPreset;
+    }
+
+    if (typeof input.pitchSemitones === 'number' && Number.isFinite(input.pitchSemitones)) {
+      current.pitchSemitones = Math.max(-4, Math.min(4, Math.round(input.pitchSemitones)));
+    }
+
+    if (input.physicalMicGuide) {
+      if (typeof input.physicalMicGuide.micChannelLabel === 'string') {
+        current.physicalMicGuide.micChannelLabel = input.physicalMicGuide.micChannelLabel.trim().slice(0, 80);
+      }
+      if (typeof input.physicalMicGuide.micGainHint === 'string') {
+        current.physicalMicGuide.micGainHint = input.physicalMicGuide.micGainHint.trim().slice(0, 140);
+      }
+      if (typeof input.physicalMicGuide.micReverbHint === 'string') {
+        current.physicalMicGuide.micReverbHint = input.physicalMicGuide.micReverbHint.trim().slice(0, 140);
+      }
+      if (typeof input.physicalMicGuide.notes === 'string') {
+        current.physicalMicGuide.notes = input.physicalMicGuide.notes.trim().slice(0, 280);
+      }
+    }
+
+    current.updatedAt = new Date().toISOString();
+
+    const snapshot: BarAudioSettings = {
+      ...current,
+      physicalMicGuide: { ...current.physicalMicGuide },
+    };
+
+    await this.broadcaster.publish(bar.id, 'audio.updated', {
+      reason: 'operator_patch',
+      settings: snapshot,
+    });
+
+    return snapshot;
   }
 }
 

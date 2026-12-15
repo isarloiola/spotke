@@ -111,10 +111,15 @@ describe('DualStemKaraokeEngine e faixas piloto', () => {
     expect(engine.getState().capabilities.pitchShiftingAvailable).toBe(false);
     expect(engine.getState().capabilities.pitchBackend).toBe('bypass-fallback');
 
+    engine.setInstrumentalGain(1.5); // deve limitar a 1.25
     engine.setVocalGuideGain(0.4);
+    engine.setReverb(0.9, 'stage'); // deve limitar a 0.6
     engine.setPitchSemitones(12); // deve limitar a +4
+    expect(engine.getState().instrumentalGain).toBe(1.25);
     expect(engine.getState().pitchSemitones).toBe(4);
     expect(engine.getState().vocalGuideGain).toBe(0.4);
+    expect(engine.getState().reverbWet).toBe(0.6);
+    expect(engine.getState().reverbPreset).toBe('stage');
 
     await engine.play();
     expect(mock.sources).toHaveLength(2);

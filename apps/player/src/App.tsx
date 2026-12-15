@@ -16,6 +16,7 @@ import {
   computeJitteredIntervalMs,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   DEFAULT_HEARTBEAT_JITTER_MAX_MS,
+  fetchBarAudioSettings,
   fetchBarPromotions,
   fetchBarQueue,
   fetchPublicCatalogManifest,
@@ -28,6 +29,7 @@ import {
   sendPlayEventsBatch,
   sendPlayerHeartbeat,
   startDevicePairing,
+  type RemoteBarAudioSettings,
   type RemoteQueueSnapshot,
 } from './network/sync-client.js';
 import {
@@ -54,14 +56,18 @@ import {
   type PackageImportSummary,
 } from './storage/package-manager.js';
 import { PlayEventOutbox } from './storage/outbox.js';
+import { PhoneMicReceiver, type PhoneMicSignal } from './network/phone-mic.js';
 
 const INITIAL_ENGINE_STATE: KaraokeEngineState = {
   status: 'idle',
   currentTimeMs: 0,
   durationMs: 0,
+  instrumentalGain: 1,
   vocalGuideGain: 0.25,
   masterVolume: 0.9,
   pitchSemitones: 0,
+  reverbWet: 0,
+  reverbPreset: 'dry',
   capabilities: {
     pitchShiftingAvailable: false,
     pitchBackend: 'bypass-fallback',
@@ -120,6 +126,8 @@ export function App() {
   const currentStartedAtRef = useRef<string | null>(null);
   const loadedItemIdRef = useRef<string | null>(null);
   const autoStartingItemIdRef = useRef<string | null>(null);
+  const barAudioSettingsRef = useRef<RemoteBarAudioSettings | null>(null);
+  const phoneMicRef = useRef<PhoneMicReceiver | null>(null);
 
   const catalogRef = useRef<CachedTrackRecord[]>([]);
   catalogRef.current = catalog;
@@ -315,6 +323,34 @@ export function App() {
     setQueue(merged);
   }, []);
 
+  const applyBarAudioSettings = useCallback((settings: RemoteBarAudioSettings) => {
+    barAudioSettingsRef.current = settings;
+    const phoneMic = phoneMicRef.current;
+    if (phoneMic) {
+      phoneMic.setGain(settings.phoneMicGain ?? 1);
+      if (!settings.phoneMicEnabled) phoneMic.dispose();
+    }
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setInstrumentalGain(settings.musicGain);
+    engine.setVocalGuideGain(settings.vocalGuideGain);
+    engine.setReverb(settings.reverbWet, settings.reverbPreset);
+    engine.setPitchSemitones(settings.pitchSemitones);
+  }, []);
+
+  const syncAudioSettingsFromServer = useCallback(
+    async (baseUrl: string, slug: string) => {
+      if (!baseUrl) return;
+      try {
+        const settings = await fetchBarAudioSettings(baseUrl, slug);
+        applyBarAudioSettings(settings);
+      } catch {
+        // Mantém últimos ajustes de áudio locais em modo offline
+      }
+    },
+    [applyBarAudioSettings],
+  );
+
   const syncPromotionsFromServer = useCallback(async (baseUrl: string, slug: string) => {
     if (!baseUrl) return;
     try {
@@ -472,6 +508,7 @@ export function App() {
           fetchBarQueue(apiBaseUrl, barSlug),
           syncPromotionsFromServer(apiBaseUrl, barSlug),
           syncCatalogFromServer(apiBaseUrl),
+          syncAudioSettingsFromServer(apiBaseUrl, barSlug),
         ]);
         if (!disposed) {
           await applyRemoteQueueSnapshot(snapshot);
@@ -516,6 +553,43 @@ export function App() {
       void syncCatalogFromServer(apiBaseUrl);
     });
 
+    const phoneMic = new PhoneMicReceiver({
+      sendSignal: async (msg) => {
+        await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/api/v1/bar/mic/signal`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ barSlug, role: 'player', ...msg }),
+        });
+      },
+    });
+    phoneMic.setGain(barAudioSettingsRef.current?.phoneMicGain ?? 1);
+    phoneMicRef.current = phoneMic;
+
+    es.addEventListener('mic.signal', (ev) => {
+      try {
+        if (!barAudioSettingsRef.current?.phoneMicEnabled) return;
+        const msg = JSON.parse((ev as MessageEvent<string>).data) as PhoneMicSignal;
+        void phoneMic.handleSignal(msg).catch(() => undefined);
+      } catch {
+        // sinal inválido
+      }
+    });
+
+    es.addEventListener('audio.updated', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent<string>).data) as {
+          settings?: RemoteBarAudioSettings;
+        };
+        if (payload?.settings) {
+          applyBarAudioSettings(payload.settings);
+          return;
+        }
+      } catch {
+        // Faz fallback para consulta REST
+      }
+      void syncAudioSettingsFromServer(apiBaseUrl, barSlug);
+    });
+
     es.onerror = () => {
       if (!disposed) setSyncConnected(false);
     };
@@ -523,12 +597,16 @@ export function App() {
     return () => {
       disposed = true;
       es.close();
+      phoneMic.dispose();
+      phoneMicRef.current = null;
     };
   }, [
     loading,
     apiBaseUrl,
     barSlug,
     applyRemoteQueueSnapshot,
+    applyBarAudioSettings,
+    syncAudioSettingsFromServer,
     syncCatalogFromServer,
     syncPromotionsFromServer,
     spawnApplauseVisual,
@@ -679,7 +757,15 @@ export function App() {
 
       if (instBuf && instBuf.byteLength > 0) {
         await engine.loadStems(instBuf, vocBuf);
-        engine.setPitchSemitones(0);
+        const liveAudio = barAudioSettingsRef.current;
+        if (liveAudio) {
+          engine.setInstrumentalGain(liveAudio.musicGain);
+          engine.setVocalGuideGain(liveAudio.vocalGuideGain);
+          engine.setReverb(liveAudio.reverbWet, liveAudio.reverbPreset);
+          engine.setPitchSemitones(liveAudio.pitchSemitones);
+        } else {
+          engine.setPitchSemitones(0);
+        }
         loadedItemIdRef.current = item.id;
         return true;
       }
@@ -717,7 +803,15 @@ export function App() {
       }
 
       await engine.loadStems(instBuf, vocBuf);
-      engine.setPitchSemitones(0);
+      const liveAudio = barAudioSettingsRef.current;
+      if (liveAudio) {
+        engine.setInstrumentalGain(liveAudio.musicGain);
+        engine.setVocalGuideGain(liveAudio.vocalGuideGain);
+        engine.setReverb(liveAudio.reverbWet, liveAudio.reverbPreset);
+        engine.setPitchSemitones(liveAudio.pitchSemitones);
+      } else {
+        engine.setPitchSemitones(0);
+      }
       loadedItemIdRef.current = item.id;
       return true;
     },

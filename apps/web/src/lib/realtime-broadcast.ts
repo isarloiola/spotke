@@ -2,7 +2,9 @@ export type BarBroadcastEventName =
   | 'queue.updated'
   | 'applause.burst'
   | 'promotions.updated'
-  | 'catalog.updated';
+  | 'catalog.updated'
+  | 'audio.updated'
+  | 'mic.signal';
 
 export interface BarBroadcastMessage {
   event: BarBroadcastEventName;

@@ -88,3 +88,7 @@ que já foi decidido e testado:
   sem `guide-vocal.m4a` e gera backup completo com **Exportar backup**.
 - **Licença não-bloqueante:** avisos de vencimento de licença aparecem apenas
   no painel administrativo de bastidores e **nunca** travam a reprodução no bar.
+
+## 7. Exceção autorizada: microfone pelo celular (experimental)
+
+O dono do projeto autorizou, em dez/2026, um modo **experimental e desligado por padrão** de microfone pelo celular do cliente (WebRTC), com atraso aceito. A regra do §3 continua valendo para o caminho padrão: o motor de áudio e o player nunca capturam microfone; só o cardápio (`PhoneMicPanel`) usa `getUserMedia` e apenas quando o dono do bar liga a opção. Detalhes em `docs/arquitetura.md` §12.

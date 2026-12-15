@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RetroArcadeBackdrop } from './RetroArcadeBackdrop';
+import { PhoneMicPanel } from './PhoneMicPanel';
 
 interface PublicUserView {
   id: string;
@@ -903,6 +904,8 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
                 )}
               </section>
             )}
+
+            <PhoneMicPanel barSlug={barSlug} />
 
             {/* Rodapé do Cardápio: Chamada para Compositores */}
             <footer className="retro-box mt-2 border-[#b829ff] bg-[#111118] p-4">

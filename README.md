@@ -34,6 +34,8 @@ spotke/
 pnpm install
 
 # Rodar portal web (:3000) + player offline (:5173) em desenvolvimento
+# Sobe em HTTPS (certificado autoassinado gerado em certs/, ignorado pelo Git).
+# Acesse por https://<IP-do-PC>:3000 e aceite o aviso do certificado uma vez em cada aparelho.
 pnpm dev
 
 # Verificação completa de qualidade
@@ -57,7 +59,8 @@ pnpm package:export --bar bar-piloto --mode delta --out .\exports\bar-piloto-del
 | `apps/web` (`:3000`) | `/` | Geral | Hub inicial com links para Mesa, Painel do Bar, Portal e Pacotes `.spotke` |
 | `apps/web` (`:3000`) | `/compositor` | Compositor / Curador | Upload MP3/WAV/FLAC, origem/autorização, separação GTX 1050 Ti, Estúdio de Letra e contrato digital |
 | `apps/web` (`:3000`) | `/compositor/royalties` | Compositor | Extrato de execuções, saldo em carência/liberado e solicitação de Pix |
-| `apps/web` (`:3000`) | `/bar` | Dono do Bar / Garçom | Fila ao vivo, catálogo do bar, pareamento de TVs, banners e QR Code das mesas |
+| `apps/web` (`:3000`) | `/bar` | Dono do Bar / Garçom | Fila ao vivo, catálogo do bar, pareamento de TVs, banners e QR Code das mesas; aba **Mesa de Som & Microfone** |
+| `apps/web` (`:3000`) | `/bar/audio` | Dono do Bar | Mesa de som em tempo real: tom (-4..+4), ganho da música e da guia vocal, reverb (Seco/Bar/Palco/Salão), guia de microfone físico e modo experimental de microfone pelo celular |
 | `apps/web` (`:3000`) | `/pacotes` | Operação / Curador | Cadastro de bares de destino, prévia de elegibilidade, exportação `.spotke` completo/delta e histórico |
 | `apps/web` (`:3000`) | `/m/[barSlug]` | Cliente na Mesa (QR Code) | Busca de músicas sem app, pedidos na fila, aplausos ao vivo e links do compositor |
 
@@ -68,7 +71,7 @@ pnpm package:export --bar bar-piloto --mode delta --out .\exports\bar-piloto-del
 | **Pacotes `.spotke` & Bares** | `GET/POST /api/v1/packages/export`, `GET/POST /api/v1/bars` |
 | **Estúdio & Faixas** | `GET/POST /api/v1/tracks`, `PUT /api/v1/tracks/local-upload`, `GET/PATCH/DELETE /api/v1/tracks/:id`, `POST /api/v1/tracks/:id/process`, `PATCH /api/v1/tracks/:id/lyrics`, `POST /api/v1/tracks/:id/realign`, `POST /api/v1/tracks/:id/publish`, `GET /api/v1/tracks/:id/media`, `POST /api/v1/tracks/:id/vertical-kit`, `GET /api/v1/artists` |
 | **Mesa QR & Tempo Real** | `GET /api/v1/bars/:barSlug/catalog`, `GET/POST /api/v1/bars/:barSlug/queue`, `POST /api/v1/bars/:barSlug/applause`, `GET /api/v1/bars/:barSlug/stream` (SSE), `POST /api/v1/engagement/click`, `GET/POST /api/v1/auth/*` |
-| **Bar, Player & Saúde** | `POST /api/v1/player/pair/start`, `GET/POST /api/v1/bar/devices/pair/confirm`, `GET/POST/PATCH /api/v1/bar/promotions`, `PATCH /api/v1/bar/queue/:itemId`, `GET /api/v1/catalog/manifest`, `GET /api/v1/player/sync`, `POST /api/v1/player/heartbeat`, `POST /api/v1/player/play-events/batch`, `GET /api/v1/admin/health` |
+| **Bar, Player & Saúde** | `POST /api/v1/player/pair/start`, `GET/POST /api/v1/bar/devices/pair/confirm`, `GET/POST/PATCH /api/v1/bar/promotions`, `GET/PATCH /api/v1/bar/audio` (mesa de som; evento SSE `audio.updated`), `POST /api/v1/bar/mic/signal` (sinalização WebRTC do microfone pelo celular; evento SSE `mic.signal`), `PATCH /api/v1/bar/queue/:itemId`, `GET /api/v1/catalog/manifest`, `GET /api/v1/player/sync`, `POST /api/v1/player/heartbeat`, `POST /api/v1/player/play-events/batch`, `GET /api/v1/admin/health` |
 
 ## Estado atual e modelo local-first (dez/2026)
 

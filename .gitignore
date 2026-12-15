@@ -45,3 +45,6 @@ data/
 # Pacotes offline e exportações .spotke
 *.spotke
 exports/
+
+# Certificados HTTPS locais de desenvolvimento
+certs/

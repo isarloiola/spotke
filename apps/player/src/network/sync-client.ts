@@ -32,6 +32,21 @@ export interface RemoteQueueSnapshot {
   pendingApproval: RemoteQueueItem[];
 }
 
+export type RemoteReverbPreset = 'dry' | 'pub' | 'stage' | 'hall';
+
+export interface RemoteBarAudioSettings {
+  barId: string;
+  barSlug: string;
+  musicGain: number;
+  vocalGuideGain: number;
+  reverbWet: number;
+  reverbPreset: RemoteReverbPreset;
+  pitchSemitones: number;
+  phoneMicEnabled?: boolean;
+  phoneMicGain?: number;
+  updatedAt: string;
+}
+
 export interface RemotePromotion {
   id: string;
   title: string;
@@ -199,6 +214,21 @@ export async function fetchBarPromotions(
     throw new Error(`Falha ao buscar promoções (${res.status}).`);
   }
   return (await res.json()) as { moderationMode: boolean; promotions: RemotePromotion[] };
+}
+
+export async function fetchBarAudioSettings(
+  apiBaseUrl: string,
+  barSlug: string,
+): Promise<RemoteBarAudioSettings> {
+  const res = await fetch(
+    `${apiBaseUrl.replace(/\/+$/, '')}/api/v1/bar/audio?barSlug=${encodeURIComponent(barSlug)}`,
+    { cache: 'no-store' },
+  );
+  if (!res.ok) {
+    throw new Error(`Falha ao buscar configuração de áudio (${res.status}).`);
+  }
+  const data = (await res.json()) as { settings: RemoteBarAudioSettings };
+  return data.settings;
 }
 
 export async function notifyQueueItemAction(

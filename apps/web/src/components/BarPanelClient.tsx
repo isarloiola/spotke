@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { QrCodeSvg } from '@spotke/ui';
+import { BarAudioMixerClient } from './BarAudioMixerClient';
 
 interface QueueItemView {
   id: string;
@@ -57,6 +58,7 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
   const [devices, setDevices] = useState<BarDeviceView[]>([]);
   const [promotions, setPromotions] = useState<PromotionView[]>([]);
   const [moderationMode, setModerationMode] = useState(false);
+  const [activeTab, setActiveTab] = useState<'operations' | 'audio'>('operations');
 
   const [pairingCode, setPairingCode] = useState('');
   const [deviceName, setDeviceName] = useState('TV Salão Principal');
@@ -267,6 +269,44 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
         </div>
       </header>
 
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Seções do painel do bar">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'operations'}
+            onClick={() => setActiveTab('operations')}
+            className={`rounded-xl px-4 py-2 text-sm font-bold transition ${
+              activeTab === 'operations'
+                ? 'bg-emerald-500 text-zinc-950'
+                : 'border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+            }`}
+          >
+            Operação &amp; Fila
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'audio'}
+            onClick={() => setActiveTab('audio')}
+            className={`rounded-xl px-4 py-2 text-sm font-bold transition ${
+              activeTab === 'audio'
+                ? 'bg-amber-400 text-zinc-950'
+                : 'border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+            }`}
+          >
+            Mesa de Som &amp; Microfone
+          </button>
+        </div>
+
+        <Link
+          href="/bar/audio"
+          className="rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2 text-xs font-semibold text-zinc-300 hover:border-amber-500/50 hover:text-amber-300"
+        >
+          Abrir Mesa em Tela Cheia ↗
+        </Link>
+      </div>
+
       {statusMessage && (
         <div
           role="status"
@@ -277,7 +317,14 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-12">
+      {activeTab === 'audio' ? (
+        <BarAudioMixerClient
+          barSlug={barSlug}
+          embedded
+          nowPlaying={queue?.nowPlaying ?? null}
+        />
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-12">
         {/* Coluna esquerda: Fila do Karaokê + Catálogo do Bar */}
         <div className="space-y-6 lg:col-span-7">
           <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
@@ -579,6 +626,7 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
           </section>
         </div>
       </div>
+      )}
     </div>
   );
 }

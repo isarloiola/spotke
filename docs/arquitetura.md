@@ -474,3 +474,13 @@ A arquitetura base já nasce escalável em sua superfície mais cara (mídia, GP
 | **Fase 1 (MVP)** | 10 a 50 | 300 a 2.500 | Vercel + Supabase (Supavisor + Realtime Broadcast) + R2 + GPU sob demanda | **Pronto para implementar** |
 | **Fase 2 (Tração)** | 80 a 500 | 3.000 a 25.000 | + Fila durável (QStash/Queues), manifesto CDN com jitter, busca dedicada (`Typesense`) e particionamento ativo | **Previsto nas interfaces** |
 | **Fase 3 (Escala Nacional)** | 500 a 5.000+ | 25.000 a 250.000+ | + Salas Realtime em Cloudflare Durable Objects, API core em containers dedicados se custo exigir, mídia DOOH no player | **Caminho de migração sem reescrita** |
+
+---
+
+## 12. Mesa de Som do Bar e Microfone (dez/2026)
+
+- **Mesa ao vivo:** `GET/PATCH /api/v1/bar/audio` guarda por bar musicGain (0–1,25), ocalGuideGain (0–1), everbWet (0–0,6), everbPreset (`dry|pub|stage|hall`) e pitchSemitones (-4..+4). O servidor emite o evento SSE `audio.updated` e o player aplica em tempo real no `DualStemKaraokeEngine` (reverb por `ConvolverNode` com resposta ao impulso sintética, só sobre os stems). O tom volta a 0 quando o próximo cantor entra.
+- **Microfone — caminho padrão (latência zero):** o microfone nunca passa pelo navegador. Mesa de som física ou, sem mesa, o Windows em *Gravação → Microfone → Ouvir este dispositivo* (guia na tela `/bar/audio`). O motor `@spotke/audio-engine` continua sem captura de microfone (teste automático garante).
+- **Exceção autorizada (experimental, desligada por padrão):** microfone pelo celular do cliente via WebRTC. Flag `phoneMicEnabled` no painel do bar; sinalização por `POST /api/v1/bar/mic/signal` (evento SSE `mic.signal`); captura (`getUserMedia`) somente no `PhoneMicPanel` do cardápio; o player apenas reproduz o stream remoto (`apps/player/src/network/phone-mic.ts`) com ganho próprio. Atraso esperado ≈ 0,2–0,4 s e risco de microfonia. Exige HTTPS (`Permissions-Policy: microphone=(self)`).
+- **HTTPS em desenvolvimento:** `scripts/gen-dev-cert.mjs` gera certificado autoassinado em `certs/` (fora do Git) para `localhost` e IPs da rede; `pnpm dev` usa HTTPS no web e no player.
+- **Pendências conhecidas:** sem autenticação/seleção de quem pode falar no modo celular; reverb não se aplica à voz do celular; sem servidor TURN (fora da mesma rede depende de STUN/internet).
