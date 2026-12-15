@@ -17,12 +17,58 @@ spotke/
 │   ├── web/                  # Portal, painel do bar e experiência da mesa
 │   └── player/               # Player do bar (offline-first)
 ├── packages/                 # Código compartilhado (audio-engine, db, shared, ui)
+├── scripts/
+│   └── export-spotke.mjs     # CLI para exportação de pacotes .spotke (full/delta)
 ├── workers/
 │   └── audio-pipeline/       # Pipeline de áudio; kit local em local-1050ti/
 ├── docs/                     # Negócio, arquitetura, deploy e sprints
+├── .env.example              # Template oficial de variáveis de ambiente
 ├── AGENTS.md                 # Contexto e regras para o Antigravity
 └── README.md                 # Visão geral e guia de colaboração
 ```
+
+## Comandos Rápidos
+
+```powershell
+# Instalar dependências (workspace pnpm)
+pnpm install
+
+# Rodar portal web (:3000) + player offline (:5173) em desenvolvimento
+pnpm dev
+
+# Verificação completa de qualidade
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+
+# Exportar pacotes .spotke pelo terminal
+pnpm package:export --demo --mode full --out .\exports\demo.spotke
+pnpm package:export --bar bar-piloto --mode delta --out .\exports\bar-piloto-delta.spotke
+```
+
+## Mapa de Rotas Principais
+
+### Aplicações & Páginas
+
+| App / Porta | Rota | Público | Função |
+| :--- | :--- | :--- | :--- |
+| `apps/player` (`:5173`) | `/` | TV do Bar | Player PWA offline-first em tela cheia, wallpapers, fila autônoma e Bastidores (`O`) para importar/exportar `.spotke` |
+| `apps/web` (`:3000`) | `/` | Geral | Hub inicial com links para Mesa, Painel do Bar, Portal e Pacotes `.spotke` |
+| `apps/web` (`:3000`) | `/compositor` | Compositor / Curador | Upload MP3/WAV/FLAC, origem/autorização, separação GTX 1050 Ti, Estúdio de Letra e contrato digital |
+| `apps/web` (`:3000`) | `/compositor/royalties` | Compositor | Extrato de execuções, saldo em carência/liberado e solicitação de Pix |
+| `apps/web` (`:3000`) | `/bar` | Dono do Bar / Garçom | Fila ao vivo, catálogo do bar, pareamento de TVs, banners e QR Code das mesas |
+| `apps/web` (`:3000`) | `/pacotes` | Operação / Curador | Cadastro de bares de destino, prévia de elegibilidade, exportação `.spotke` completo/delta e histórico |
+| `apps/web` (`:3000`) | `/m/[barSlug]` | Cliente na Mesa (QR Code) | Busca de músicas sem app, pedidos na fila, aplausos ao vivo e links do compositor |
+
+### Principais Endpoints REST (`/api/v1` em `apps/web`)
+
+| Grupo | Rotas |
+| :--- | :--- |
+| **Pacotes `.spotke` & Bares** | `GET/POST /api/v1/packages/export`, `GET/POST /api/v1/bars` |
+| **Estúdio & Faixas** | `GET/POST /api/v1/tracks`, `PUT /api/v1/tracks/local-upload`, `GET/PATCH/DELETE /api/v1/tracks/:id`, `POST /api/v1/tracks/:id/process`, `PATCH /api/v1/tracks/:id/lyrics`, `POST /api/v1/tracks/:id/realign`, `POST /api/v1/tracks/:id/publish`, `GET /api/v1/tracks/:id/media`, `POST /api/v1/tracks/:id/vertical-kit`, `GET /api/v1/artists` |
+| **Mesa QR & Tempo Real** | `GET /api/v1/bars/:barSlug/catalog`, `GET/POST /api/v1/bars/:barSlug/queue`, `POST /api/v1/bars/:barSlug/applause`, `GET /api/v1/bars/:barSlug/stream` (SSE), `POST /api/v1/engagement/click`, `GET/POST /api/v1/auth/*` |
+| **Bar, Player & Saúde** | `POST /api/v1/player/pair/start`, `GET/POST /api/v1/bar/devices/pair/confirm`, `GET/POST/PATCH /api/v1/bar/promotions`, `PATCH /api/v1/bar/queue/:itemId`, `GET /api/v1/catalog/manifest`, `GET /api/v1/player/sync`, `POST /api/v1/player/heartbeat`, `POST /api/v1/player/play-events/batch`, `GET /api/v1/admin/health` |
 
 ## Estado atual e modelo local-first (dez/2026)
 

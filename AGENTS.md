@@ -69,3 +69,22 @@ que já foi decidido e testado:
   vocal separado (Whisper medium/small ou WhisperX; large fica no limite
   dos 4 GB), gerando `lyrics.json` com timestamps por palavra no formato
   que o player consome, e normalização para -14 LUFS dos stems finais.
+
+## 6. Modelo Local-First e Pacotes `.spotke` (Sem Dependência de Servidor)
+
+- **Regra de catálogo:** apenas músicas existentes fornecidas pelo artista
+  dono da obra ou repertório autorizado do bar (MP3/WAV/FLAC) com origem/autorização
+  registrada. O importador do YouTube foi removido e nunca deve ser reintroduzido.
+- **Persistência local do estúdio:** `data/studio-state.json` (faixas, origens,
+  tombstones, bares customizados e histórico de exportações) e `data/media/`
+  ficam apenas em disco local (ignorados pelo Git, junto com `*.spotke` e `exports/`).
+- **Exportação no PC (`apps/web` e CLI):** tela `/pacotes` e script
+  `pnpm package:export` geram pacotes `.spotke` completos ou *delta* por
+  `targetBarId`, com tombstones (`removed: true`) para exclusões.
+- **Importação transacional no Bar (`apps/player`):** painel **Bastidores da TV**
+  (tecla `O`) valida `formatVersion`, `manifest.json`, `lyrics.json` e SHA-256
+  de todos os arquivos em memória (com proteção anti-ZIP-bomb) antes de gravar
+  no OPFS/IndexedDB em revisão isolada, aplica commit atômico, suporta faixas
+  sem `guide-vocal.m4a` e gera backup completo com **Exportar backup**.
+- **Licença não-bloqueante:** avisos de vencimento de licença aparecem apenas
+  no painel administrativo de bastidores e **nunca** travam a reprodução no bar.
