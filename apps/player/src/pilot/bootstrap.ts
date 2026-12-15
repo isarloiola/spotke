@@ -1,3 +1,4 @@
+import { generateUuidV4 } from '@spotke/shared';
 import { buildDemoPilotTracks } from '@spotke/audio-engine';
 import {
   getPlayerDb,
@@ -43,11 +44,9 @@ const DEFAULT_CONFIG: PlayerConfigState = {
   pilotSeedVersion: CURRENT_PILOT_SEED_VERSION,
 };
 
-/**
- * Inicializa o armazenamento local (IndexedDB + OPFS) com a música completa (2m24s)
- * e todas as 4 faixas do catálogo piloto para funcionar instantaneamente offline ou conectado.
- */
-export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
+let inFlightBootstrap: Promise<PilotBootstrapResult> | null = null;
+
+async function runPilotBootstrap(): Promise<PilotBootstrapResult> {
   const db = await getPlayerDb();
   const existingConfig = await db.get('player_state', 'config');
 
@@ -61,12 +60,16 @@ export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
 
     for (const demo of demos) {
       // Atualiza sempre os stems na versão nova para incluir a música completa de 2m24s.
-      const needsWrite =
-        (existingConfig?.pilotSeedVersion ?? 1) < CURRENT_PILOT_SEED_VERSION ||
-        !(await hasStemMedia(demo.trackId));
-      if (needsWrite) {
-        await saveStemMedia(demo.trackId, 'instrumental', demo.instrumentalWav);
-        await saveStemMedia(demo.trackId, 'vocals', demo.vocalsWav);
+      try {
+        const needsWrite =
+          (existingConfig?.pilotSeedVersion ?? 1) < CURRENT_PILOT_SEED_VERSION ||
+          !(await hasStemMedia(demo.trackId));
+        if (needsWrite) {
+          await saveStemMedia(demo.trackId, 'instrumental', demo.instrumentalWav);
+          await saveStemMedia(demo.trackId, 'vocals', demo.vocalsWav);
+        }
+      } catch (err) {
+        console.warn('[bootstrap] falha ao gravar mídia demo no OPFS/IDB:', demo.trackId, err);
       }
 
       await db.put('catalog', {
@@ -94,7 +97,7 @@ export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
     const existingQueue = await db.getAll('queue');
     if (existingQueue.length === 0 && demos[0] && demos[1]) {
       await db.put('queue', {
-        id: crypto.randomUUID(),
+        id: generateUuidV4(),
         trackId: demos[0].trackId,
         singerName: 'Mesa 04 — Lucas',
         tableLabel: 'Mesa 04',
@@ -102,7 +105,7 @@ export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
         addedAt: new Date(Date.now()).toISOString(),
       });
       await db.put('queue', {
-        id: crypto.randomUUID(),
+        id: generateUuidV4(),
         trackId: demos[1].trackId,
         singerName: 'Mesa 09 — Camila',
         tableLabel: 'Mesa 09',
@@ -132,5 +135,28 @@ export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
     catalog,
     queue,
     promotions,
+  };
+}
+
+/**
+ * Inicializa o armazenamento local (IndexedDB + OPFS) com a música completa (2m24s)
+ * e todas as 4 faixas do catálogo piloto para funcionar instantaneamente offline ou conectado.
+ * Protegido com single-flight contra corrida dupla do React StrictMode.
+ */
+export function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
+  if (!inFlightBootstrap) {
+    inFlightBootstrap = runPilotBootstrap().finally(() => {
+      inFlightBootstrap = null;
+    });
+  }
+  return inFlightBootstrap;
+}
+
+export function createFallbackBootstrapResult(): PilotBootstrapResult {
+  return {
+    config: { ...DEFAULT_CONFIG },
+    catalog: [],
+    queue: [],
+    promotions: [...DEFAULT_PROMOTIONS],
   };
 }

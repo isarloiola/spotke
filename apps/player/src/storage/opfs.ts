@@ -38,31 +38,40 @@ async function tryGetOpfsMediaDir(create: boolean): Promise<FileSystemDirectoryH
   }
 }
 
-export async function requestPersistentStorageAndInspect(): Promise<StorageDiagnostics> {
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), timeoutMs);
+    promise
+      .then((value) => resolve(value))
+      .catch(() => resolve(fallback))
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+  });
+}
+
+export async function requestPersistentStorageAndInspect(
+  timeoutMs = 2_000,
+): Promise<StorageDiagnostics> {
   let persisted = false;
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
-    try {
-      persisted = await navigator.storage.persist();
-    } catch {
-      persisted = false;
-    }
+    persisted = await withTimeout(navigator.storage.persist(), timeoutMs, false);
   }
 
-  const opfsDir = await tryGetOpfsMediaDir(true);
+  const opfsDir = await withTimeout(tryGetOpfsMediaDir(true), timeoutMs, null);
   let usageMb: number | null = null;
   let quotaMb: number | null = null;
 
   if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
-    try {
-      const est = await navigator.storage.estimate();
+    const est = await withTimeout(navigator.storage.estimate(), timeoutMs, null);
+    if (est) {
       if (typeof est.usage === 'number') {
         usageMb = Math.round((est.usage / (1024 * 1024)) * 10) / 10;
       }
       if (typeof est.quota === 'number') {
         quotaMb = Math.round(est.quota / (1024 * 1024));
       }
-    } catch {
-      // Ignora indisponibilidade de estimate
     }
   }
 

@@ -17,6 +17,7 @@ import {
   type TrackOrigin,
 } from './manifest.js';
 import { sha256Hex } from './sha256.js';
+import { generateUuidV4 } from './uuid.js';
 
 export type SpotkePackageErrorCode =
   | 'INVALID_ZIP'
@@ -114,7 +115,7 @@ export async function createSpotkePackage(
   const zipEntries: Zippable = {};
   const manifestTracks: Array<SpotkePackageActiveTrack | SpotkePackageTombstone> = [];
   const createdAt = input.createdAt ?? new Date().toISOString();
-  const packageId = input.packageId ?? globalThis.crypto.randomUUID();
+  const packageId = input.packageId ?? generateUuidV4();
 
   for (const t of input.tracks) {
     if (!t.instrumentalBytes || t.instrumentalBytes.byteLength === 0) {

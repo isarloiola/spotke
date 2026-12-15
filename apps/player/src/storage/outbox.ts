@@ -1,4 +1,5 @@
 import {
+  generateUuidV4,
   playEventInputSchema,
   playEventsBatchInputSchema,
   type PlayEventInput,
@@ -56,7 +57,7 @@ export class PlayEventOutbox {
   async enqueue(
     input: Omit<PlayEventInput, 'clientEventId'> & { clientEventId?: string },
   ): Promise<PendingPlayEventRecord> {
-    const clientEventId = input.clientEventId ?? crypto.randomUUID();
+    const clientEventId = input.clientEventId ?? generateUuidV4();
     const payload = playEventInputSchema.parse({
       ...input,
       clientEventId,

@@ -146,6 +146,9 @@ export function getPlayerDb(): Promise<IDBPDatabase<SpotkePlayerDbSchema>> {
           db.createObjectStore('media_blobs', { keyPath: 'key' });
         }
       },
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { generateUuidV4 } from '@spotke/shared';
 import {
   DualStemKaraokeEngine,
   synthesizeFallbackTrackStems,
@@ -29,7 +30,10 @@ import {
   startDevicePairing,
   type RemoteQueueSnapshot,
 } from './network/sync-client.js';
-import { bootstrapPilotPlayer } from './pilot/bootstrap.js';
+import {
+  bootstrapPilotPlayer,
+  createFallbackBootstrapResult,
+} from './pilot/bootstrap.js';
 import {
   getPlayerDb,
   type BarPromotionBanner,
@@ -399,22 +403,48 @@ export function App() {
       if (active) setEngineState(state);
     });
 
-    void (async () => {
-      const [diag, boot] = await Promise.all([
-        requestPersistentStorageAndInspect(),
-        bootstrapPilotPlayer(),
-      ]);
+    void requestPersistentStorageAndInspect()
+      .then((diag) => {
+        if (active) setStorageDiagnostics(diag);
+      })
+      .catch(() => undefined);
 
-      if (!active) return;
-      setStorageDiagnostics(diag);
-      setPlayerConfig(boot.config);
-      setBarName(boot.config.barName);
-      setBarSlug(boot.config.barSlug);
-      setCatalog(boot.catalog);
-      setQueue(boot.queue);
-      setPromotions(boot.promotions);
-      await refreshOutboxCount();
-      setLoading(false);
+    void (async () => {
+      let bootTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const boot = await Promise.race([
+          bootstrapPilotPlayer(),
+          new Promise<never>((_, reject) => {
+            bootTimer = setTimeout(
+              () => reject(new Error('Tempo limite ao inicializar banco local do player.')),
+              8_000,
+            );
+          }),
+        ]);
+
+        if (!active) return;
+        setPlayerConfig(boot.config);
+        setBarName(boot.config.barName);
+        setBarSlug(boot.config.barSlug);
+        setCatalog(boot.catalog);
+        setQueue(boot.queue);
+        setPromotions(boot.promotions);
+        await refreshOutboxCount().catch(() => undefined);
+      } catch (err) {
+        console.error('[player] falha no boot:', err);
+        if (!active) return;
+        const fallback = createFallbackBootstrapResult();
+        setPlayerConfig(fallback.config);
+        setBarName(fallback.config.barName);
+        setBarSlug(fallback.config.barSlug);
+        setCatalog(fallback.catalog);
+        setQueue(fallback.queue);
+        setPromotions(fallback.promotions);
+        setLastSyncMessage('Palco iniciado em modo de recuperação local.');
+      } finally {
+        if (bootTimer) clearTimeout(bootTimer);
+        if (active) setLoading(false);
+      }
     })();
 
     return () => {
@@ -860,7 +890,7 @@ export function App() {
       const db = await getPlayerDb();
       const track = catalogRef.current.find((t) => t.trackId === trackId);
       const newItem: LocalQueueItem = {
-        id: crypto.randomUUID(),
+        id: generateUuidV4(),
         trackId,
         singerName,
         tableLabel,
