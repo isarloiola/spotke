@@ -25,10 +25,12 @@ export async function POST(request: Request) {
     const user = auth.login(input);
     const token = auth.createSessionToken(user.id);
 
+    const isHttps = new URL(request.url).protocol === 'https:';
     const response = jsonOk({ user });
     response.cookies.set(USER_SESSION_COOKIE_NAME, token, {
       httpOnly: true,
       sameSite: 'lax',
+      secure: isHttps,
       path: '/',
       maxAge: 60 * 60 * 24 * 30,
     });

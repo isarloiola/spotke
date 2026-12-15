@@ -112,6 +112,7 @@ export function App() {
 
   const engineRef = useRef<DualStemKaraokeEngine | null>(null);
   const outboxRef = useRef<PlayEventOutbox | null>(null);
+  const pairingPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const currentStartedAtRef = useRef<string | null>(null);
   const loadedItemIdRef = useRef<string | null>(null);
   const autoStartingItemIdRef = useRef<string | null>(null);
@@ -418,6 +419,10 @@ export function App() {
 
     return () => {
       active = false;
+      if (pairingPollRef.current) {
+        clearInterval(pairingPollRef.current);
+        pairingPollRef.current = null;
+      }
       unsubscribe();
       void engine.dispose();
     };
@@ -581,8 +586,12 @@ export function App() {
   useEffect(() => {
     if (engineState.status !== 'playing') return;
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (engineRef.current) {
-        setEngineState(engineRef.current.getState());
+        const next = engineRef.current.getState();
+        setEngineState((prev) =>
+          prev.currentTimeMs === next.currentTimeMs && prev.status === next.status ? prev : next,
+        );
       }
     }, 33);
     return () => clearInterval(interval);
@@ -882,15 +891,27 @@ export function App() {
       setLastSyncMessage('Informe a URL do servidor antes de gerar código.');
       return;
     }
+    if (pairingPollRef.current) {
+      clearInterval(pairingPollRef.current);
+      pairingPollRef.current = null;
+    }
     try {
       const res = await startDevicePairing(apiBaseUrl);
       setPairingCode(res.pairingCode);
 
+      const startedAt = Date.now();
       const poll = setInterval(() => {
+        if (Date.now() - startedAt > 10 * 60 * 1000) {
+          clearInterval(poll);
+          if (pairingPollRef.current === poll) pairingPollRef.current = null;
+          setPairingCode(null);
+          return;
+        }
         void claimDevicePairing(apiBaseUrl, res.pairingCode)
           .then((claim) => {
             if (claim.paired && claim.deviceToken) {
               clearInterval(poll);
+              if (pairingPollRef.current === poll) pairingPollRef.current = null;
               saveDeviceToken(claim.deviceToken);
               setIsPaired(true);
               setPairingCode(null);
@@ -898,8 +919,12 @@ export function App() {
               setLastSyncMessage('TV pareada com sucesso!');
             }
           })
-          .catch(() => clearInterval(poll));
+          .catch(() => {
+            clearInterval(poll);
+            if (pairingPollRef.current === poll) pairingPollRef.current = null;
+          });
       }, 2000);
+      pairingPollRef.current = poll;
     } catch {
       setLastSyncMessage('Não foi possível conectar ao servidor para parear.');
     }
@@ -1059,6 +1084,11 @@ export function App() {
         }}
         onStartPairing={() => void handleStartPairing()}
         onUnpairDevice={() => {
+          if (pairingPollRef.current) {
+            clearInterval(pairingPollRef.current);
+            pairingPollRef.current = null;
+          }
+          setPairingCode(null);
           saveDeviceToken(null);
           setIsPaired(false);
           rebuildOutboxClient();

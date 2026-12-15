@@ -1,5 +1,10 @@
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import { SPOTKE_PACKAGE_FORMAT_VERSION, type PackageExportMode } from '../constants.js';
+
+/** Limite máximo de arquivos internos para evitar ZIP bomb / exaustão de memória em TV Boxes. */
+export const SPOTKE_MAX_ZIP_ENTRIES = 5_000;
+/** Limite máximo de tamanho descomprimido total permitido por pacote `.spotke` (2 GiB). */
+export const SPOTKE_MAX_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024;
 import { lyricsDocumentSchema, type LyricsDocument } from '../schemas/lyrics.js';
 import {
   isUnsafePackagePath,
@@ -246,6 +251,7 @@ export async function createSpotkePackage(
  */
 export async function parseAndValidateSpotkePackage(
   archiveBytes: Uint8Array,
+  limits?: { maxEntries?: number; maxUncompressedBytes?: number },
 ): Promise<ValidatedSpotkePackage> {
   if (!archiveBytes || archiveBytes.byteLength < 22) {
     throw new SpotkePackageError(
@@ -254,14 +260,52 @@ export async function parseAndValidateSpotkePackage(
     );
   }
 
+  const maxEntries = limits?.maxEntries ?? SPOTKE_MAX_ZIP_ENTRIES;
+  const maxUncompressedBytes = limits?.maxUncompressedBytes ?? SPOTKE_MAX_UNCOMPRESSED_BYTES;
+  let totalEntries = 0;
+  let totalUncompressed = 0;
+  let preflightError: SpotkePackageError | null = null;
+
   let unzipped: Record<string, Uint8Array>;
   try {
-    unzipped = unzipSync(archiveBytes);
+    unzipped = unzipSync(archiveBytes, {
+      filter(file) {
+        if (isUnsafePackagePath(file.name)) {
+          preflightError = new SpotkePackageError(
+            'PATH_TRAVERSAL',
+            `Caminho de arquivo não permitido dentro do pacote: "${file.name}".`,
+          );
+          return false;
+        }
+        totalEntries += 1;
+        if (totalEntries > maxEntries) {
+          preflightError = new SpotkePackageError(
+            'INVALID_ZIP',
+            `Pacote .spotke excede o limite máximo de ${maxEntries} entradas.`,
+          );
+          return false;
+        }
+        const declaredSize = typeof file.originalSize === 'number' ? file.originalSize : 0;
+        totalUncompressed += Math.max(0, declaredSize);
+        if (totalUncompressed > maxUncompressedBytes) {
+          preflightError = new SpotkePackageError(
+            'INVALID_ZIP',
+            'Pacote .spotke excede o limite seguro de tamanho descomprimido.',
+          );
+          return false;
+        }
+        return true;
+      },
+    });
   } catch {
     throw new SpotkePackageError(
       'INVALID_ZIP',
       'Pacote .spotke corrompido ou formato ZIP inválido. Nenhuma faixa foi alterada.',
     );
+  }
+
+  if (preflightError) {
+    throw preflightError;
   }
 
   for (const entryPath of Object.keys(unzipped)) {

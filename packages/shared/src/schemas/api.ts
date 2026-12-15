@@ -179,7 +179,7 @@ export const catalogSearchQuerySchema = z.object({
   q: z.string().trim().max(120).optional(),
   genre: z.string().trim().max(64).optional(),
   onlyOriginals: z.coerce.boolean().optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
+  limit: z.coerce.number().int().min(1).max(200).default(20),
   offset: z.coerce.number().int().min(0).max(5000).default(0),
 });
 

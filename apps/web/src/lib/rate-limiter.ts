@@ -17,6 +17,26 @@ export interface RateLimiterBackend {
  */
 export class SlidingWindowRateLimiter implements RateLimiterBackend {
   private readonly buckets = new Map<string, number[]>();
+  private readonly maxBuckets = 2_000;
+
+  pruneExpired(windowMs: number, nowMs: number = Date.now()): number {
+    const windowStart = nowMs - windowMs;
+    let removed = 0;
+    for (const [k, timestamps] of this.buckets.entries()) {
+      const fresh = timestamps.filter((ts) => ts > windowStart);
+      if (fresh.length === 0) {
+        this.buckets.delete(k);
+        removed += 1;
+      } else {
+        this.buckets.set(k, fresh);
+      }
+    }
+    return removed;
+  }
+
+  get bucketCount(): number {
+    return this.buckets.size;
+  }
 
   consume(
     key: string,
@@ -24,6 +44,10 @@ export class SlidingWindowRateLimiter implements RateLimiterBackend {
     windowMs: number,
     nowMs: number = Date.now(),
   ): RateLimitDecision {
+    if (this.buckets.size > this.maxBuckets) {
+      this.pruneExpired(windowMs, nowMs);
+    }
+
     const windowStart = nowMs - windowMs;
     const existing = this.buckets.get(key) ?? [];
     const active = existing.filter((ts) => ts > windowStart);

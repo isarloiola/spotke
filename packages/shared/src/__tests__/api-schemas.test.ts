@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   authLoginInputSchema,
   authRegisterInputSchema,
+  catalogSearchQuerySchema,
   createTrackInputSchema,
   enqueueTrackInputSchema,
   pairConfirmInputSchema,
@@ -139,5 +140,10 @@ describe('API Zod schemas', () => {
       ],
     });
     expect(batch.success).toBe(true);
+  });
+
+  it('permite limit=100 na busca do catálogo (/bar) e rejeita acima de 200', () => {
+    expect(catalogSearchQuerySchema.parse({ limit: 100 }).limit).toBe(100);
+    expect(catalogSearchQuerySchema.safeParse({ limit: 201 }).success).toBe(false);
   });
 });

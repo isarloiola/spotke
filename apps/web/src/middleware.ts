@@ -44,6 +44,10 @@ function applyCorsHeaders(headers: Headers, origin: string) {
     'Access-Control-Allow-Headers',
     'Content-Type, Authorization, X-Device-Token, X-Spotke-Operator, If-None-Match',
   );
+  headers.set(
+    'Access-Control-Expose-Headers',
+    'Content-Disposition, X-Spotke-Package-Id, X-Spotke-Catalog-Version, X-Spotke-Track-Count, X-Spotke-Tombstone-Count, X-Spotke-File-Size',
+  );
   headers.set('Access-Control-Max-Age', '86400');
   headers.set('Vary', 'Origin');
 }

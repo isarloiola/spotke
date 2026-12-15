@@ -244,12 +244,12 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
           >
             {moderationMode ? 'Modo Moderado: Ativo' : 'Modo Livre: Ativo'}
           </button>
-          <a
+          <Link
             href="/compositor"
             className="rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
           >
             Portal / Estúdio →
-          </a>
+          </Link>
           <Link
             href="/pacotes"
             className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 hover:bg-amber-500/25"
@@ -268,7 +268,11 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
       </header>
 
       {statusMessage && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm text-emerald-200">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm text-emerald-200"
+        >
           {statusMessage}
         </div>
       )}

@@ -13,33 +13,59 @@ export async function GET(
     const bar = service.getBarBySlug(barSlug);
     const encoder = new TextEncoder();
 
+    let cleanup = () => {};
+
     const stream = new ReadableStream({
       start(controller) {
-        const send = (eventName: string, data: unknown) => {
-          controller.enqueue(
-            encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`),
-          );
-        };
+        let closed = false;
+        let heartbeat: ReturnType<typeof setInterval> | null = null;
+        let unsubscribe = () => {};
 
-        send('connected', { barId: bar.id, channel: `bar:${bar.id}` });
-
-        const unsubscribe = service.broadcaster.subscribeLocal(bar.id, (msg) => {
-          send(msg.event, msg.payload);
-        });
-
-        const heartbeat = setInterval(() => {
-          controller.enqueue(encoder.encode(': ping\n\n'));
-        }, 20_000);
-
-        request.signal.addEventListener('abort', () => {
-          clearInterval(heartbeat);
+        cleanup = () => {
+          if (closed) return;
+          closed = true;
+          if (heartbeat) {
+            clearInterval(heartbeat);
+            heartbeat = null;
+          }
           unsubscribe();
           try {
             controller.close();
           } catch {
-            // Stream já fechado
+            // Stream já encerrado
           }
+        };
+
+        const send = (eventName: string, data: unknown) => {
+          if (closed) return;
+          try {
+            controller.enqueue(
+              encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`),
+            );
+          } catch {
+            cleanup();
+          }
+        };
+
+        send('connected', { barId: bar.id, channel: `bar:${bar.id}` });
+
+        unsubscribe = service.broadcaster.subscribeLocal(bar.id, (msg) => {
+          send(msg.event, msg.payload);
         });
+
+        heartbeat = setInterval(() => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(': ping\n\n'));
+          } catch {
+            cleanup();
+          }
+        }, 20_000);
+
+        request.signal.addEventListener('abort', cleanup, { once: true });
+      },
+      cancel() {
+        cleanup();
       },
     });
 

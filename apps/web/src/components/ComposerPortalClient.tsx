@@ -822,6 +822,8 @@ export function ComposerPortalClient() {
 
       {feedback && (
         <div
+          role={feedback.type === 'err' ? 'alert' : 'status'}
+          aria-live="polite"
           className={`rounded-xl border px-4 py-3 text-sm font-medium ${
             feedback.type === 'ok'
               ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'

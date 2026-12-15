@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { KaraokeEngineState } from '@spotke/audio-engine';
 import type { CachedTrackRecord, PlayerConfigState } from '../storage/db.js';
 import type { StorageDiagnostics } from '../storage/opfs.js';
@@ -76,6 +76,21 @@ export function OperatorDock({
   const [apiUrlInput, setApiUrlInput] = useState(apiBaseUrl);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    setApiUrlInput(apiBaseUrl);
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const licenseExpired = isLicenseNoticeExpired(playerConfig?.licenseNotice);
@@ -93,11 +108,18 @@ export function OperatorDock({
   const vocalPct = Math.round(engineState.vocalGuideGain * 100);
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="operator-dock-title"
+      className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs"
+    >
       <div className="flex h-full w-full max-w-md flex-col border-l border-zinc-800 bg-zinc-950 p-6 text-zinc-100 shadow-2xl">
         <div className="flex items-center justify-between border-b border-zinc-800 pb-4">
           <div>
-            <h2 className="text-lg font-extrabold text-white">Bastidores da TV</h2>
+            <h2 id="operator-dock-title" className="text-lg font-extrabold text-white">
+              Bastidores da TV
+            </h2>
             <p className="text-xs text-zinc-400">
               A fila anda sozinha — use apenas em ajustes ou emergência (tecla O)
             </p>
@@ -172,6 +194,8 @@ export function OperatorDock({
 
             {packageStatus && (
               <div
+                role={packageStatus.type === 'err' ? 'alert' : 'status'}
+                aria-live="polite"
                 className={`rounded-lg border px-3 py-2 text-[11px] ${
                   packageStatus.type === 'ok'
                     ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
@@ -238,6 +262,7 @@ export function OperatorDock({
             </div>
             <input
               type="range"
+              aria-label="Volume da guia vocal"
               min={0}
               max={100}
               value={vocalPct}
@@ -283,6 +308,7 @@ export function OperatorDock({
             <div className="flex gap-2">
               <input
                 type="url"
+                aria-label="URL do servidor Spotkê"
                 placeholder="http://localhost:3000"
                 value={apiUrlInput}
                 onChange={(e) => setApiUrlInput(e.target.value)}
@@ -296,6 +322,18 @@ export function OperatorDock({
                 Conectar
               </button>
             </div>
+            {apiBaseUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setApiUrlInput('');
+                  onSaveApiUrl('');
+                }}
+                className="cursor-pointer text-[11px] text-zinc-400 underline hover:text-zinc-200"
+              >
+                Modo 100% Offline (limpar URL do servidor)
+              </button>
+            )}
 
             {isPaired ? (
               <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
@@ -412,7 +450,11 @@ export function OperatorDock({
             >
               Sincronizar Outbox Agora
             </button>
-            {lastSyncMessage && <p className="text-[11px] text-zinc-400">{lastSyncMessage}</p>}
+            {lastSyncMessage && (
+              <p role="status" aria-live="polite" className="text-[11px] text-zinc-400">
+                {lastSyncMessage}
+              </p>
+            )}
           </section>
         </div>
       </div>

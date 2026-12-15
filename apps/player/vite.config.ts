@@ -10,6 +10,7 @@ export default defineConfig({
         manualChunks: {
           'react-vendor': ['react', 'react-dom'],
           'audio-engine': ['@spotke/audio-engine'],
+          'package-tools': ['@spotke/shared'],
         },
       },
     },

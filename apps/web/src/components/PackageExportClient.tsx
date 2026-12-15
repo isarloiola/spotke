@@ -189,6 +189,8 @@ export function PackageExportClient() {
 
       {feedback && (
         <div
+          role={feedback.type === 'err' ? 'alert' : 'status'}
+          aria-live="polite"
           className={`rounded-xl border px-4 py-3 text-sm font-medium ${
             feedback.type === 'ok'
               ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
@@ -208,10 +210,14 @@ export function PackageExportClient() {
             </h2>
 
             <div>
-              <label className="mb-1 block text-xs font-bold text-zinc-400">
+              <label
+                htmlFor="spotke-export-bar"
+                className="mb-1 block text-xs font-bold text-zinc-400"
+              >
                 Estabelecimento / Destino
               </label>
               <select
+                id="spotke-export-bar"
                 value={selectedBarId}
                 onChange={(e) => setSelectedBarId(e.target.value)}
                 className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm font-semibold text-white"
@@ -258,10 +264,14 @@ export function PackageExportClient() {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-bold text-zinc-400">
+              <label
+                htmlFor="spotke-export-created-by"
+                className="mb-1 block text-xs font-bold text-zinc-400"
+              >
                 Responsável pela Exportação (manifest.createdBy)
               </label>
               <input
+                id="spotke-export-created-by"
                 type="text"
                 value={createdBy}
                 onChange={(e) => setCreatedBy(e.target.value)}
@@ -271,6 +281,7 @@ export function PackageExportClient() {
 
             <button
               type="button"
+              aria-busy={exporting}
               disabled={
                 exporting ||
                 loading ||

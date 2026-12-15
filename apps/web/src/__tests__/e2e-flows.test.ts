@@ -97,6 +97,11 @@ describe('Sprint 5 — Fluxos E2E Ponta a Ponta, Rate Limiting e Observabilidade
     expect(blocked.allowed).toBe(false);
     const res429 = rateLimitExceededResponse(blocked);
     expect(res429.status).toBe(429);
+
+    // Verifica remoção de buckets expirados para evitar vazamento de memória
+    expect(limiter.bucketCount).toBe(1);
+    expect(limiter.pruneExpired(60_000, 120_000)).toBe(1);
+    expect(limiter.bucketCount).toBe(0);
   });
 
   it('E2E 3: compositor sobe música -> publica com splits -> fechamento mensal -> saque Pix + kit 9:16', async () => {

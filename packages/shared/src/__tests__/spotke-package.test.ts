@@ -218,5 +218,13 @@ describe('Formato de pacote offline .spotke (ZIP + manifest v1 + SHA-256)', () =
     await expect(parseAndValidateSpotkePackage(zipSync(traversalEntries))).rejects.toMatchObject({
       code: 'PATH_TRAVERSAL',
     });
+
+    // Proteção anti-ZIP-bomb: recusa quando limite de entradas ou bytes descomprimidos é excedido
+    await expect(
+      parseAndValidateSpotkePackage(pkg.bytes, { maxEntries: 2 }),
+    ).rejects.toMatchObject({ code: 'INVALID_ZIP' });
+    await expect(
+      parseAndValidateSpotkePackage(pkg.bytes, { maxUncompressedBytes: 10 }),
+    ).rejects.toMatchObject({ code: 'INVALID_ZIP' });
   });
 });
