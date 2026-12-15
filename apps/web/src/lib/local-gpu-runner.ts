@@ -58,6 +58,7 @@ export interface LocalGpuAnalysisResult {
   detectedMusicalKey: string;
   detectedBpm: number;
   waveformPeaks: number[];
+  language?: string;
   alignmentMethod?: string | null;
   syncReport?: TrackSyncReport | null;
   lyrics: LyricsDocument;
@@ -72,6 +73,7 @@ export interface LocalGpuJobRequest {
   rawLyricsText: string;
   providedInstrumentalKey?: string | null;
   alignOnly?: boolean;
+  language?: string;
 }
 
 export interface LocalGpuJobCallbacks {
@@ -145,7 +147,7 @@ function findWingetFfmpegBinDirs(localAppData: string): string[] {
   return dirs;
 }
 
-function buildChildEnv(torchLibDir: string): NodeJS.ProcessEnv {
+export function buildChildEnv(torchLibDir: string): NodeJS.ProcessEnv {
   const nextEnv: Record<string, string> = {};
   let existingPath = '';
 
@@ -227,6 +229,10 @@ async function runSingleGpuJob(
     '--models-dir',
     worker.modelsDir,
   ];
+
+  if (req.language && req.language.trim()) {
+    args.push('--language', req.language.trim());
+  }
 
   if (req.alignOnly) {
     args.push('--align-only');

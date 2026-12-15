@@ -37,6 +37,9 @@ interface ComposerTrackView {
   artistDisplay: string;
   composerHandle: string;
   genre: string;
+  language?: string;
+  rawAudioKey?: string | null;
+  sourceUrl?: string | null;
   isOriginal?: boolean;
   socialLinks?: {
     instagram?: string;
@@ -134,7 +137,15 @@ export function ComposerPortalClient() {
   const [artistDisplay, setArtistDisplay] = useState('João da Viola');
   const [composerHandle, setComposerHandle] = useState('@joaodaviola');
   const [genre, setGenre] = useState('Sertanejo / Modão');
+  const [uploadLanguage, setUploadLanguage] = useState<'auto' | 'pt-BR' | 'en-US' | 'es-ES'>(
+    'auto',
+  );
   const [uploadIsOriginal, setUploadIsOriginal] = useState(true);
+  const [youtubeQuickUrl, setYoutubeQuickUrl] = useState('');
+  const [importingYouTube, setImportingYouTube] = useState(false);
+  const [draftLyricsInput, setDraftLyricsInput] = useState('');
+  const [startingDraftProcess, setStartingDraftProcess] = useState(false);
+  const draftLyricsInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [rawLyricsText, setRawLyricsText] = useState('');
   const [hasSeparateInstrumental, setHasSeparateInstrumental] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -154,6 +165,7 @@ export function ComposerPortalClient() {
   const [editArtist, setEditArtist] = useState('');
   const [editHandle, setEditHandle] = useState('');
   const [editGenre, setEditGenre] = useState('');
+  const [editLanguage, setEditLanguage] = useState('auto');
   const [editIsOriginal, setEditIsOriginal] = useState(true);
   const [editSpotifyUrl, setEditSpotifyUrl] = useState('');
   const [editTiktokUrl, setEditTiktokUrl] = useState('');
@@ -175,12 +187,30 @@ export function ComposerPortalClient() {
     if (res.ok) {
       const data = (await res.json()) as { tracks: ComposerTrackView[] };
       setTracks(data.tracks);
-      if (!selectedId && data.tracks[0]) {
+      const params =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const requestedId = params?.get('trackId');
+      if (requestedId && data.tracks.some((t) => t.id === requestedId)) {
+        setSelectedId((cur) => cur ?? requestedId);
+      } else if (!selectedId && data.tracks[0]) {
         setSelectedId(data.tracks[0].id);
         setDraftLyrics(data.tracks[0].lyrics);
       }
     }
   }, [selectedId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const requestedId = params.get('trackId');
+    const step = params.get('step');
+    if (requestedId) {
+      setSelectedId(requestedId);
+    }
+    if (step === 'lyrics') {
+      setActiveTab('upload');
+    }
+  }, []);
 
   useEffect(() => {
     void loadTracks();
@@ -212,9 +242,21 @@ export function ComposerPortalClient() {
       setEditArtist(selectedTrack.artistDisplay);
       setEditHandle(selectedTrack.composerHandle ?? '');
       setEditGenre(selectedTrack.genre);
+      setEditLanguage(selectedTrack.language ?? 'auto');
       setEditIsOriginal(selectedTrack.isOriginal ?? true);
       setEditSpotifyUrl(selectedTrack.socialLinks?.spotify ?? '');
       setEditTiktokUrl(selectedTrack.socialLinks?.tiktok ?? '');
+    }
+
+    if (
+      trackChanged &&
+      selectedTrack.status === 'draft' &&
+      selectedTrack.rawAudioKey &&
+      !selectedTrack.lyrics
+    ) {
+      setDraftLyricsInput('');
+      setActiveTab('upload');
+      setTimeout(() => draftLyricsInputRef.current?.focus(), 60);
     }
   }, [selectedTrack, hasUnsavedLyrics, showMetadataEditor]);
 
@@ -316,6 +358,7 @@ export function ComposerPortalClient() {
           artistDisplay,
           composerHandle,
           genre,
+          language: uploadLanguage,
           isOriginal: uploadIsOriginal,
           rawLyricsText,
           uploadFilename: filename,
@@ -445,6 +488,7 @@ export function ComposerPortalClient() {
           artistDisplay: editArtist.trim(),
           composerHandle: editHandle.trim(),
           genre: editGenre.trim(),
+          language: editLanguage,
           isOriginal: editIsOriginal,
           spotifyUrl: editSpotifyUrl.trim() || null,
           tiktokUrl: editTiktokUrl.trim() || null,
@@ -597,6 +641,99 @@ export function ComposerPortalClient() {
     }
   };
 
+  const handleQuickYouTubeImport = async () => {
+    if (!youtubeQuickUrl.trim()) return;
+    setFeedback(null);
+    setImportingYouTube(true);
+    try {
+      const res = await fetch('/api/v1/tracks/youtube-import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: youtubeQuickUrl.trim(),
+          language: uploadLanguage,
+        }),
+      });
+      const data = (await res.json()) as {
+        track?: ComposerTrackView;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.track) {
+        setFeedback({
+          type: 'err',
+          text: data.error?.message ?? 'Erro ao baixar áudio do YouTube.',
+        });
+        return;
+      }
+      setYoutubeQuickUrl('');
+      await loadTracks();
+      setSelectedId(data.track.id);
+      setActiveTab('upload');
+      setFeedback({
+        type: 'ok',
+        text: `Áudio MP3 de "${data.track.title}" baixado! Cole a letra abaixo para processar na IA.`,
+      });
+      setTimeout(() => draftLyricsInputRef.current?.focus(), 80);
+    } catch {
+      setFeedback({ type: 'err', text: 'Falha de comunicação ao baixar áudio do YouTube.' });
+    } finally {
+      setImportingYouTube(false);
+    }
+  };
+
+  const handleProcessImportedDraft = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTrack) return;
+    setFeedback(null);
+    setStartingDraftProcess(true);
+    try {
+      const res = await fetch(
+        `/api/v1/tracks/${encodeURIComponent(selectedTrack.id)}/process`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rawLyricsText: draftLyricsInput,
+            title: editTitle.trim() || selectedTrack.title,
+            artistDisplay: editArtist.trim() || selectedTrack.artistDisplay,
+            composerHandle: editHandle.trim(),
+            genre: editGenre.trim() || selectedTrack.genre,
+            language: editLanguage,
+            isOriginal: editIsOriginal,
+            spotifyUrl: editSpotifyUrl.trim() || null,
+            tiktokUrl: editTiktokUrl.trim() || null,
+          }),
+        },
+      );
+      const data = (await res.json()) as {
+        track?: ComposerTrackView;
+        error?: { message?: string };
+      };
+      if (!res.ok || !data.track) {
+        setFeedback({
+          type: 'err',
+          text: data.error?.message ?? 'Erro ao iniciar processamento na GPU.',
+        });
+        return;
+      }
+      await loadTracks();
+      setSelectedId(data.track.id);
+      if (data.track.status === 'processing') {
+        setProcessingTrackId(data.track.id);
+        setFeedback({
+          type: 'ok',
+          text: `Separando voz x instrumental e sincronizando "${data.track.title}" na GTX 1050 Ti...`,
+        });
+      } else {
+        setActiveTab('review');
+      }
+    } catch {
+      setFeedback({ type: 'err', text: 'Falha de comunicação ao enviar letra para a IA.' });
+    } finally {
+      setStartingDraftProcess(false);
+    }
+  };
+
   const handleDeleteTrack = async (track: ComposerTrackView) => {
     setFeedback(null);
     setDeletingTrackId(track.id);
@@ -718,7 +855,11 @@ export function ComposerPortalClient() {
                     type="button"
                     onClick={() => {
                       setSelectedId(track.id);
-                      if (activeTab === 'upload') setActiveTab('review');
+                      if (track.status === 'draft' && track.rawAudioKey && !track.lyrics) {
+                        setActiveTab('upload');
+                      } else if (activeTab === 'upload') {
+                        setActiveTab('review');
+                      }
                     }}
                     className="w-full cursor-pointer text-left"
                   >
@@ -907,6 +1048,19 @@ export function ComposerPortalClient() {
                   />
                 </label>
                 <label className="space-y-1">
+                  <span className="block text-[11px] font-bold text-zinc-400">Idioma da música (Whisper)</span>
+                  <select
+                    value={editLanguage}
+                    onChange={(e) => setEditLanguage(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="auto">Automático (PT / EN / ES)</option>
+                    <option value="pt-BR">Português (PT-BR)</option>
+                    <option value="en-US">Inglês (EN)</option>
+                    <option value="es-ES">Espanhol (ES)</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
                   <span className="block text-[11px] font-bold text-zinc-400">Link Spotify (opcional)</span>
                   <input
                     type="text"
@@ -976,7 +1130,173 @@ export function ComposerPortalClient() {
                   );
                 })()}
 
-              <form onSubmit={(e) => void handleUploadAndProcess(e)} className="space-y-4">
+              {/* Fluxo direto após baixar MP3 do YouTube: áudio pronto aguardando letra + IA */}
+              {selectedTrack &&
+                selectedTrack.status === 'draft' &&
+                selectedTrack.rawAudioKey &&
+                !selectedTrack.lyrics && (
+                  <form
+                    onSubmit={(e) => void handleProcessImportedDraft(e)}
+                    className="space-y-4 rounded-2xl border border-emerald-500/40 bg-emerald-500/5 p-5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-bold tracking-widest text-emerald-400 uppercase">
+                          Áudio MP3 Pronto · Passo 2 de 2
+                        </span>
+                        <h3 className="text-lg font-black text-white">
+                          Cole a letra de &ldquo;{selectedTrack.title}&rdquo; e inicie a IA
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(null)}
+                        className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                      >
+                        Enviar outro arquivo
+                      </button>
+                    </div>
+
+                    <audio
+                      controls
+                      src={`/api/v1/tracks/${encodeURIComponent(selectedTrack.id)}/media?stem=original`}
+                      className="h-10 w-full"
+                    />
+
+                    <ArtistPicker
+                      compact
+                      query={editArtist}
+                      onSelectArtist={(artist: ArtistSuggestion) => {
+                        setEditArtist(artist.name);
+                        if (artist.instagramHandle) setEditHandle(artist.instagramHandle);
+                        if (artist.spotifyUrl) setEditSpotifyUrl(artist.spotifyUrl);
+                        if (artist.tiktokUrl) setEditTiktokUrl(artist.tiktokUrl);
+                        if (artist.genre) setEditGenre(artist.genre);
+                        setEditIsOriginal(artist.isOriginal);
+                      }}
+                    />
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        required
+                        placeholder="Título da música *"
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                      />
+                      <input
+                        type="text"
+                        required
+                        placeholder="Nome artístico *"
+                        value={editArtist}
+                        onChange={(e) => setEditArtist(e.target.value)}
+                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                      />
+                      <input
+                        type="text"
+                        placeholder="@Instagram"
+                        value={editHandle}
+                        onChange={(e) => setEditHandle(e.target.value)}
+                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          required
+                          placeholder="Gênero *"
+                          value={editGenre}
+                          onChange={(e) => setEditGenre(e.target.value)}
+                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                        />
+                        <select
+                          value={editLanguage}
+                          onChange={(e) => setEditLanguage(e.target.value)}
+                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs font-bold text-white"
+                        >
+                          <option value="auto">Idioma: Auto</option>
+                          <option value="pt-BR">Português</option>
+                          <option value="en-US">Inglês (EN)</option>
+                          <option value="es-ES">Espanhol</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={editIsOriginal}
+                        onChange={(e) => setEditIsOriginal(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      Música autoral do compositor (desmarque para artista famoso / acervo externo)
+                    </label>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-zinc-300">
+                        Letra completa (um verso por linha — suporta Português, Inglês e Espanhol) *
+                      </label>
+                      <textarea
+                        ref={draftLyricsInputRef}
+                        required
+                        rows={8}
+                        placeholder={
+                          'Cole aqui a letra completa da música...\nEx.: Don\'t stop believin\'\nHold on to that feelin\''
+                        }
+                        value={draftLyricsInput}
+                        onChange={(e) => setDraftLyricsInput(e.target.value)}
+                        className="w-full rounded-xl border border-emerald-500/40 bg-zinc-950 p-3 text-sm text-white"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={startingDraftProcess}
+                      className="w-full cursor-pointer rounded-xl bg-emerald-500 py-3 text-sm font-extrabold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                    >
+                      {startingDraftProcess
+                        ? 'Iniciando GTX 1050 Ti...'
+                        : 'Separar Voz x Instrumental e Sincronizar com IA (GTX 1050 Ti)'}
+                    </button>
+                  </form>
+                )}
+
+              {/* Importador rápido direto do YouTube nesta aba também */}
+              {(!selectedTrack || selectedTrack.status !== 'draft' || Boolean(selectedTrack.lyrics)) && (
+                <>
+                  <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-sky-500/30 bg-sky-500/5 p-3">
+                    <input
+                      type="url"
+                      placeholder="Ou cole um link do YouTube para baixar MP3 direto..."
+                      value={youtubeQuickUrl}
+                      onChange={(e) => setYoutubeQuickUrl(e.target.value)}
+                      className="min-w-[240px] flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white"
+                    />
+                    <select
+                      value={uploadLanguage}
+                      onChange={(e) =>
+                        setUploadLanguage(
+                          e.target.value as 'auto' | 'pt-BR' | 'en-US' | 'es-ES',
+                        )
+                      }
+                      className="rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs font-bold text-white"
+                    >
+                      <option value="auto">Idioma: Auto</option>
+                      <option value="pt-BR">PT-BR</option>
+                      <option value="en-US">Inglês (EN)</option>
+                      <option value="es-ES">Espanhol</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={importingYouTube || !youtubeQuickUrl.trim()}
+                      onClick={() => void handleQuickYouTubeImport()}
+                      className="cursor-pointer rounded-xl bg-sky-500 px-3 py-2 text-xs font-extrabold text-zinc-950 hover:bg-sky-400 disabled:opacity-40"
+                    >
+                      {importingYouTube ? 'Baixando MP3...' : 'Baixar do YouTube'}
+                    </button>
+                  </div>
+
+                  <form onSubmit={(e) => void handleUploadAndProcess(e)} className="space-y-4">
                 {/* Dropzone de arquivo */}
                 <div
                   onDragOver={(e) => {
@@ -1080,6 +1400,20 @@ export function ComposerPortalClient() {
                     onChange={(e) => setGenre(e.target.value)}
                     className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                   />
+                  <select
+                    value={uploadLanguage}
+                    onChange={(e) =>
+                      setUploadLanguage(
+                        e.target.value as 'auto' | 'pt-BR' | 'en-US' | 'es-ES',
+                      )
+                    }
+                    className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-bold text-white sm:col-span-2"
+                  >
+                    <option value="auto">Idioma da música: Detectar automaticamente (PT / EN / ES)</option>
+                    <option value="pt-BR">Idioma: Português (PT-BR)</option>
+                    <option value="en-US">Idioma: Inglês (EN)</option>
+                    <option value="es-ES">Idioma: Espanhol (ES)</option>
+                  </select>
                 </div>
 
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
@@ -1146,6 +1480,8 @@ export function ComposerPortalClient() {
                     : 'Enviar Música e Separar Voz x Instrumental'}
                 </button>
               </form>
+                </>
+              )}
             </div>
           )}
 

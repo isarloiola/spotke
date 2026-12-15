@@ -12,6 +12,7 @@ const updateTrackMetadataSchema = z.object({
     .optional(),
   composerHandle: z.string().trim().max(120).optional(),
   genre: z.string().trim().min(2, 'Gênero deve ter pelo menos 2 caracteres.').max(80).optional(),
+  language: z.string().trim().min(2).max(16).optional(),
   isOriginal: z.boolean().optional(),
   spotifyUrl: z.string().trim().max(240).optional().nullable(),
   tiktokUrl: z.string().trim().max(240).optional().nullable(),

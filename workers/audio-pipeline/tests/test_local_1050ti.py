@@ -11,12 +11,17 @@ LOCAL_KIT_ROOT = Path(__file__).resolve().parents[1] / "local-1050ti"
 if str(LOCAL_KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(LOCAL_KIT_ROOT))
 
+from download_youtube_audio import (  # noqa: E402
+    is_valid_youtube_url,
+    parse_youtube_title_artist,
+)
 from lyrics_verifier import (  # noqa: E402
     extract_asr_words,
     reconcile_lyrics_with_asr,
     verify_and_repair_lyrics,
 )
 from process_track_job import (  # noqa: E402
+    _resolve_whisper_language,
     _run_forced_alignment_whisper,
     align_lyrics_with_vocal_activity,
     build_lyrics_from_aligned_segments,
@@ -395,6 +400,48 @@ class Local1050TiWorkerTests(unittest.TestCase):
         suggestions = [p.get("suggestedLine") for p in phrases]
         self.assertIn("Mais perto do monte", suggestions)
         self.assertIn("Mais perto da face", suggestions)
+
+    def test_youtube_title_parser_and_multilingual_language_support(self) -> None:
+        self.assertTrue(is_valid_youtube_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        self.assertTrue(is_valid_youtube_url("https://youtu.be/dQw4w9WgXcQ"))
+        self.assertTrue(is_valid_youtube_url("https://music.youtube.com/watch?v=abc123"))
+        self.assertFalse(is_valid_youtube_url("https://evil.example.com/watch?v=123"))
+
+        title1, artist1 = parse_youtube_title_artist(
+            "Bon Jovi - Livin' On A Prayer (Official Music Video)",
+            uploader="BonJoviVEVO",
+        )
+        self.assertEqual((title1, artist1), ("Livin' On A Prayer", "Bon Jovi"))
+
+        title2, artist2 = parse_youtube_title_artist(
+            "É Tudo Sobre Você (Clipe Oficial)",
+            uploader="MORADA",
+            artist_meta="MORADA",
+            track_meta="É Tudo Sobre Você",
+        )
+        self.assertEqual((title2, artist2), ("É Tudo Sobre Você", "MORADA"))
+
+        self.assertEqual(_resolve_whisper_language("en-US"), ("en", "en-US"))
+        self.assertEqual(_resolve_whisper_language("pt-BR"), ("pt", "pt-BR"))
+        self.assertEqual(_resolve_whisper_language("es-ES"), ("es", "es-ES"))
+        self.assertEqual(_resolve_whisper_language("auto"), (None, "pt-BR"))
+
+        # Contrações em inglês (don't, I'm, you're) devem reconciliar sem perder versos
+        en_lines = [
+            "Just a small town girl",
+            "Don't stop believin'",
+            "Hold on to that feelin'",
+            "I'm ready now",
+        ]
+        en_asr = [
+            {"start": 2.0, "end": 5.0, "text": "Just a small town girl"},
+            {"start": 6.0, "end": 9.0, "text": "dont stop believing"},
+            {"start": 10.0, "end": 13.0, "text": "Hold on to that feeling"},
+            {"start": 14.0, "end": 16.5, "text": "Im ready now"},
+        ]
+        rec_en = reconcile_lyrics_with_asr(en_lines, extract_asr_words(en_asr), 20_000)
+        self.assertEqual(rec_en["keptLines"], en_lines)
+        self.assertEqual(rec_en["removedUnsungLines"], [])
 
 
 if __name__ == "__main__":

@@ -480,6 +480,29 @@ def _extract_segment_mean_probs(aligned_segments: Sequence[Any]) -> list[float |
     return probs
 
 
+def _resolve_whisper_language(raw_lang: str | None) -> tuple[str | None, str]:
+    """Mapeia idioma selecionado ('auto', 'pt-BR', 'en-US', 'es-ES') para (codigo_whisper, bcp47_padrao)."""
+    clean = (raw_lang or "").strip().lower()
+    if clean in ("en", "en-us", "en-gb", "english", "ingles", "inglês"):
+        return "en", "en-US"
+    if clean in ("pt", "pt-br", "pt-pt", "portuguese", "portugues", "português"):
+        return "pt", "pt-BR"
+    if clean in ("es", "es-es", "es-419", "spanish", "espanhol"):
+        return "es", "es-ES"
+    return None, "pt-BR"
+
+
+def _whisper_code_to_bcp47(code: str | None, fallback: str) -> str:
+    clean = (code or "").strip().lower()
+    if clean.startswith("en"):
+        return "en-US"
+    if clean.startswith("pt"):
+        return "pt-BR"
+    if clean.startswith("es"):
+        return "es-ES"
+    return clean or fallback
+
+
 def _run_forced_alignment_whisper(
     vocals_path: Path,
     raw_lyrics: str,
@@ -490,10 +513,13 @@ def _run_forced_alignment_whisper(
     waveform_peaks: Sequence[float],
     *,
     used_gpu: bool,
+    language: str = "auto",
 ) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     raw_lines = [line.strip() for line in raw_lyrics.splitlines() if line.strip()]
     if not raw_lines:
         raw_lines = ["Instrumental"]
+
+    whisper_lang, default_bcp47 = _resolve_whisper_language(language)
 
     _write_status(
         status_file,
@@ -512,15 +538,23 @@ def _run_forced_alignment_whisper(
         asr_result = None
         align_result = None
         reconciled: dict[str, Any] | None = None
+        detected_whisper_lang = whisper_lang or "pt"
+        doc_language = default_bcp47
 
-        def run_with_model(loaded_model: Any) -> tuple[Any, dict[str, Any], Any]:
+        def run_with_model(loaded_model: Any) -> tuple[Any, dict[str, Any], Any, str, str]:
             asr_res = loaded_model.transcribe(
                 str(vocals_path),
-                language="pt",
+                language=whisper_lang,
                 vad=True,
                 word_timestamps=True,
                 regroup=False,
             )
+            resolved_lang = (
+                whisper_lang
+                or (getattr(asr_res, "language", None) or "").strip().lower()
+                or "pt"
+            )
+            resolved_bcp47 = _whisper_code_to_bcp47(resolved_lang, default_bcp47)
             asr_words = extract_asr_words(getattr(asr_res, "segments", []) or [])
             rec = reconcile_lyrics_with_asr(raw_lines, asr_words, duration_ms)
 
@@ -528,7 +562,7 @@ def _run_forced_alignment_whisper(
                 status_file,
                 "aligning",
                 93,
-                "Alinhando versos verificados palavra por palavra (Whisper + VAD)...",
+                f"Alinhando versos verificados ({resolved_bcp47}) com Whisper + VAD...",
                 used_gpu=used_gpu,
             )
 
@@ -536,13 +570,13 @@ def _run_forced_alignment_whisper(
             al_res = loaded_model.align(
                 str(vocals_path),
                 kept_text,
-                language="pt",
+                language=resolved_lang,
                 original_split=True,
                 vad=True,
             )
-            return asr_res, rec, al_res
+            return asr_res, rec, al_res, resolved_lang, resolved_bcp47
 
-        def make_repair_fn(loaded_model: Any):
+        def make_repair_fn(loaded_model: Any, align_lang: str):
             try:
                 import librosa
 
@@ -565,7 +599,7 @@ def _run_forced_alignment_whisper(
                 local_res = loaded_model.align(
                     clip,
                     line_text,
-                    language="pt",
+                    language=align_lang,
                     original_split=True,
                     vad=False,
                 )
@@ -590,7 +624,9 @@ def _run_forced_alignment_whisper(
                 download_root=str(models_dir),
             )
             try:
-                asr_result, reconciled, align_result = run_with_model(model)
+                asr_result, reconciled, align_result, detected_whisper_lang, doc_language = (
+                    run_with_model(model)
+                )
             except RuntimeError:
                 if device == "cuda":
                     del model
@@ -601,7 +637,9 @@ def _run_forced_alignment_whisper(
                         device="cpu",
                         download_root=str(models_dir),
                     )
-                    asr_result, reconciled, align_result = run_with_model(model)
+                    asr_result, reconciled, align_result, detected_whisper_lang, doc_language = (
+                        run_with_model(model)
+                    )
                 else:
                     raise
 
@@ -613,6 +651,7 @@ def _run_forced_alignment_whisper(
                     align_result.segments,
                     track_id,
                     duration_ms,
+                    language=doc_language,
                 )
                 aligned_probs = (
                     _extract_segment_mean_probs(align_result.segments)
@@ -627,7 +666,7 @@ def _run_forced_alignment_whisper(
                     "Verificando e auto-corrigindo versos divergentes...",
                     used_gpu=used_gpu,
                 )
-                repair_fn = make_repair_fn(model)
+                repair_fn = make_repair_fn(model, detected_whisper_lang)
                 verified_doc, sync_report = verify_and_repair_lyrics(
                     initial_doc,
                     reconciled["lineAnchors"],
@@ -652,6 +691,7 @@ def _run_forced_alignment_whisper(
         track_id,
         duration_ms,
         waveform_peaks,
+        language=default_bcp47,
     )
     return fallback_doc, "vocal-activity-fallback", None
 
@@ -862,6 +902,7 @@ def main() -> int:
     parser.add_argument("--models-dir", required=True)
     parser.add_argument("--provided-instrumental", required=False)
     parser.add_argument("--align-only", action="store_true")
+    parser.add_argument("--language", default="auto")
     args = parser.parse_args()
 
     input_path = Path(args.input).resolve()
@@ -936,6 +977,13 @@ def main() -> int:
                 if isinstance(existing.get("segmentSize"), (int, float))
                 else 0
             )
+            effective_language = (
+                args.language
+                if args.language and args.language.strip().lower() != "auto"
+                else (
+                    str(existing.get("language") or existing.get("lyrics", {}).get("language") or "auto")
+                )
+            )
 
             lyrics_doc, alignment_method, sync_report = _run_forced_alignment_whisper(
                 voc_out,
@@ -946,11 +994,13 @@ def main() -> int:
                 status_file,
                 waveform_peaks,
                 used_gpu=used_gpu,
+                language=effective_language,
             )
 
             analysis_payload = {
                 "trackId": args.track_id,
                 "durationMs": duration_ms,
+                "language": lyrics_doc.get("language", "pt-BR"),
                 "lufsIntegrated": lufs_integrated,
                 "truePeakDbtp": true_peak_dbtp,
                 "detectedMusicalKey": detected_key,
@@ -1068,11 +1118,13 @@ def main() -> int:
                 status_file,
                 waveform_peaks,
                 used_gpu=used_gpu,
+                language=args.language,
             )
 
         analysis_payload = {
             "trackId": args.track_id,
             "durationMs": duration_ms,
+            "language": lyrics_doc.get("language", "pt-BR"),
             "lufsIntegrated": loudness.resulting_lufs,
             "truePeakDbtp": loudness.resulting_true_peak_dbtp,
             "detectedMusicalKey": detected_key,

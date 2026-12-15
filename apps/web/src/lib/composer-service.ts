@@ -18,6 +18,7 @@ import {
   normalizeInstagramHandle,
 } from './artist-directory';
 import { DomainError, getBarOperationsService } from './bar-service';
+import { normalizeSearchText } from './catalog-search';
 import {
   buildSimulatedLyricsDocument,
   dispatchAudioPipelineJob,
@@ -68,6 +69,8 @@ export interface ComposerTrackRecord {
   artistDisplay: string;
   composerHandle: string;
   genre: string;
+  language: string;
+  sourceUrl?: string | null;
   isOriginal: boolean;
   socialLinks?: {
     instagram?: string;
@@ -168,6 +171,8 @@ export class ComposerPortalService {
       artistDisplay: 'João da Viola',
       composerHandle: '@joaodaviola',
       genre: 'Sertanejo / Modão',
+      language: 'pt-BR',
+      sourceUrl: null,
       isOriginal: true,
       defaultPitchSemitones: 0,
       musicalKey: 'Sol Maior (G)',
@@ -264,6 +269,7 @@ export class ComposerPortalService {
     ownerId: string,
     input: CreateTrackInput,
     composerHandle = '@compositor',
+    language = 'auto',
   ) {
     const trackId = randomUUID();
     const safeName = input.uploadFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -292,6 +298,8 @@ export class ComposerPortalService {
       artistDisplay: input.artistDisplay,
       composerHandle,
       genre: input.genre,
+      language: language.trim() || 'auto',
+      sourceUrl: null,
       isOriginal: input.isOriginal ?? true,
       defaultPitchSemitones: 0,
       musicalKey: input.musicalKey?.trim() || 'Original',
@@ -333,6 +341,79 @@ export class ComposerPortalService {
     };
   }
 
+  createTrackFromYouTubeImport(
+    ownerId: string,
+    data: {
+      trackId: string;
+      rawAudioKey: string;
+      title: string;
+      artistDisplay: string;
+      durationMs: number;
+      sourceUrl: string;
+      language?: string;
+    },
+  ): ComposerTrackRecord {
+    const cleanArtist = data.artistDisplay.trim() || 'Artista Desconhecido';
+    const normArtist = normalizeSearchText(cleanArtist);
+    const savedMatch = getArtistDirectoryService()
+      .searchLocal(cleanArtist, 5)
+      .find((a) => a.normalizedName === normArtist);
+
+    const nowIso = new Date().toISOString();
+    const record: ComposerTrackRecord = {
+      id: data.trackId,
+      ownerId,
+      title: data.title.trim() || 'Música Importada',
+      artistDisplay: savedMatch?.name ?? cleanArtist,
+      composerHandle: savedMatch?.instagramHandle ?? '',
+      genre: savedMatch?.genre || 'Pop / Geral',
+      language: data.language?.trim() || 'auto',
+      sourceUrl: data.sourceUrl,
+      isOriginal: savedMatch?.isOriginal ?? false,
+      socialLinks: savedMatch
+        ? {
+            instagram: savedMatch.instagramHandle
+              ? `https://instagram.com/${savedMatch.instagramHandle.replace(/^@/, '')}`
+              : undefined,
+            spotify: savedMatch.spotifyUrl || undefined,
+            tiktok: savedMatch.tiktokUrl || undefined,
+          }
+        : {},
+      defaultPitchSemitones: 0,
+      musicalKey: 'Original',
+      detectedMusicalKey: null,
+      detectedBpm: null,
+      waveformPeaks: null,
+      alignmentMethod: null,
+      syncReport: null,
+      hasRealAudio: false,
+      rawLyricsText: '',
+      hasSeparateInstrumental: false,
+      providedInstrumentalKey: null,
+      processingProgress: null,
+      status: 'draft',
+      durationMs: data.durationMs,
+      lufsIntegrated: null,
+      truePeakDbtp: null,
+      rawAudioKey: data.rawAudioKey,
+      instrumentalKey: null,
+      vocalsKey: null,
+      lyricsKey: null,
+      verticalVideoKey: null,
+      verticalVideoStatus: 'idle',
+      lyrics: null,
+      splits: [],
+      contract: null,
+      jobs: [],
+      catalogVersion: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.tracks.set(record.id, record);
+    return record;
+  }
+
   private applyLocalGpuSuccess(
     trackId: string,
     jobId: string,
@@ -356,6 +437,9 @@ export class ComposerPortalService {
     track.musicalKey = analysis.detectedMusicalKey;
     track.defaultPitchSemitones = 0;
     track.waveformPeaks = analysis.waveformPeaks;
+    if (analysis.language && analysis.language.trim()) {
+      track.language = analysis.language.trim();
+    }
     track.alignmentMethod = analysis.alignmentMethod ?? null;
     track.syncReport = analysis.syncReport ?? null;
     track.hasRealAudio = true;
@@ -426,11 +510,81 @@ export class ComposerPortalService {
 
   async startTrackProcessing(
     trackId: string,
-    options?: { simulateCommercialBlock?: boolean },
+    options?: {
+      simulateCommercialBlock?: boolean;
+      rawLyricsText?: string;
+      title?: string;
+      artistDisplay?: string;
+      composerHandle?: string;
+      genre?: string;
+      language?: string;
+      isOriginal?: boolean;
+      spotifyUrl?: string | null;
+      tiktokUrl?: string | null;
+    },
   ): Promise<{ track: ComposerTrackRecord; job: ComposerAudioJobRecord; target: string }> {
     const track = this.getTrackById(trackId);
     if (!track.rawAudioKey) {
       throw new DomainError('Áudio bruto não informado.', 400, 'RAW_AUDIO_MISSING');
+    }
+
+    if (typeof options?.rawLyricsText === 'string') {
+      track.rawLyricsText = options.rawLyricsText.trim();
+    }
+    if (typeof options?.title === 'string' && options.title.trim()) {
+      track.title = options.title.trim();
+    }
+    if (typeof options?.artistDisplay === 'string' && options.artistDisplay.trim()) {
+      track.artistDisplay = options.artistDisplay.trim();
+    }
+    if (typeof options?.composerHandle === 'string') {
+      track.composerHandle = normalizeInstagramHandle(options.composerHandle);
+    }
+    if (typeof options?.genre === 'string' && options.genre.trim()) {
+      track.genre = options.genre.trim();
+    }
+    if (typeof options?.language === 'string' && options.language.trim()) {
+      track.language = options.language.trim();
+    }
+    if (typeof options?.isOriginal === 'boolean') {
+      track.isOriginal = options.isOriginal;
+    }
+    if (
+      options?.composerHandle !== undefined ||
+      options?.spotifyUrl !== undefined ||
+      options?.tiktokUrl !== undefined
+    ) {
+      track.socialLinks = {
+        ...(track.socialLinks ?? {}),
+        instagram: track.composerHandle
+          ? `https://instagram.com/${track.composerHandle.replace(/^@/, '')}`
+          : undefined,
+        spotify: options?.spotifyUrl?.trim() || track.socialLinks?.spotify,
+        tiktok: options?.tiktokUrl?.trim() || track.socialLinks?.tiktok,
+      };
+    }
+
+    if (!track.rawLyricsText || track.rawLyricsText.trim().length < 10) {
+      throw new DomainError(
+        'Cole a letra completa da música (mínimo 10 caracteres) antes de sincronizar.',
+        400,
+        'LYRICS_REQUIRED',
+      );
+    }
+
+    if (track.artistDisplay.trim().length >= 2) {
+      try {
+        getArtistDirectoryService().upsertArtist({
+          name: track.artistDisplay,
+          instagramHandle: track.composerHandle,
+          spotifyUrl: track.socialLinks?.spotify ?? '',
+          tiktokUrl: track.socialLinks?.tiktok ?? '',
+          genre: track.genre,
+          isOriginal: track.isOriginal,
+        });
+      } catch {
+        // Não bloqueia processamento se gravação em disco falhar
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -459,6 +613,7 @@ export class ComposerPortalService {
             rawAudioKey: track.rawAudioKey,
             rawLyricsText: track.rawLyricsText,
             providedInstrumentalKey: track.providedInstrumentalKey,
+            language: track.language,
           },
           {
             onProgress: (progress) => {
@@ -610,6 +765,7 @@ export class ComposerPortalService {
         rawAudioKey: track.rawAudioKey ?? vocalsKey,
         rawLyricsText: latestLyricsText,
         alignOnly: true,
+        language: track.language,
       },
       {
         onProgress: (progress) => {
@@ -765,6 +921,7 @@ export class ComposerPortalService {
       artistDisplay?: string;
       composerHandle?: string;
       genre?: string;
+      language?: string;
       isOriginal?: boolean;
       spotifyUrl?: string | null;
       tiktokUrl?: string | null;
@@ -791,6 +948,9 @@ export class ComposerPortalService {
     }
     if (typeof patch.genre === 'string' && patch.genre.trim()) {
       track.genre = patch.genre.trim();
+    }
+    if (typeof patch.language === 'string' && patch.language.trim()) {
+      track.language = patch.language.trim();
     }
     if (typeof patch.isOriginal === 'boolean') {
       track.isOriginal = patch.isOriginal;

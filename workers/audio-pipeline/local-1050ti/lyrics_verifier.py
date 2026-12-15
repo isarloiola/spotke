@@ -17,8 +17,9 @@ from typing import Any, Callable, Sequence
 
 
 def normalize_pt_text(text: str) -> str:
-    """Normaliza texto para comparacao fonetica/textual leve sem alterar o texto original."""
-    decomposed = unicodedata.normalize("NFD", text.lower())
+    """Normaliza texto para comparacao fonetica/textual leve (PT/EN/ES) sem alterar o texto original."""
+    no_apostrophes = text.lower().replace("'", "").replace("’", "").replace("`", "")
+    decomposed = unicodedata.normalize("NFD", no_apostrophes)
     without_marks = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
     cleaned = re.sub(r"[^\w\s]", " ", without_marks, flags=re.UNICODE)
     return re.sub(r"\s+", " ", cleaned).strip()

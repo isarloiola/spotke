@@ -4,6 +4,7 @@ import {
   normalizeInstagramHandle,
 } from '../lib/artist-directory';
 import { getBarOperationsService } from '../lib/bar-service';
+import { isValidYouTubeUrl } from '../lib/youtube-downloader';
 import {
   buildDigitalContractText,
   ComposerPortalService,
@@ -247,5 +248,35 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
     expect(found.some((a) => a.name === 'MORADA' && a.instagramHandle === '@moradaoficial')).toBe(
       true,
     );
+  });
+
+  it('valida URLs do YouTube e processa rascunho importado após receber letra e idioma en-US', async () => {
+    expect(isValidYouTubeUrl('https://www.youtube.com/watch?v=1w7OgIMMRc4')).toBe(true);
+    expect(isValidYouTubeUrl('https://youtu.be/1w7OgIMMRc4')).toBe(true);
+    expect(isValidYouTubeUrl('https://music.youtube.com/watch?v=1w7OgIMMRc4')).toBe(true);
+    expect(isValidYouTubeUrl('https://example.com/music.mp3')).toBe(false);
+
+    const composerService = new ComposerPortalService();
+    const draft = composerService.createTrackFromYouTubeImport('composer-yt-1', {
+      trackId: '77777777-7777-4777-8777-777777777707',
+      rawAudioKey: 'raw/composer-yt-1/77777777-7777-4777-8777-777777777707/youtube.mp3',
+      title: "Sweet Child O' Mine",
+      artistDisplay: "Guns N' Roses",
+      durationMs: 356_000,
+      sourceUrl: 'https://www.youtube.com/watch?v=1w7OgIMMRc4',
+      language: 'en-US',
+    });
+
+    expect(draft.status).toBe('draft');
+    expect(draft.language).toBe('en-US');
+
+    await expect(composerService.startTrackProcessing(draft.id)).rejects.toThrow(/letra/i);
+
+    const processed = await composerService.startTrackProcessing(draft.id, {
+      rawLyricsText: "She's got a smile that it seems to me\nReminds me of childhood memories",
+      language: 'en-US',
+    });
+    expect(processed.track.status).toBe('ready_for_review');
+    expect(processed.track.language).toBe('en-US');
   });
 });

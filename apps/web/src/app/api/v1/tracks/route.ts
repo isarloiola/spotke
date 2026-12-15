@@ -23,9 +23,18 @@ export async function POST(request: Request) {
       typeof body?.composerHandle === 'string' && body.composerHandle.trim()
         ? body.composerHandle.trim()
         : '@compositor';
+    const language =
+      typeof body?.language === 'string' && body.language.trim()
+        ? body.language.trim()
+        : 'auto';
 
     const service = getComposerPortalService();
-    const created = service.createTrackDraft(DEMO_COMPOSER_ID, input, composerHandle);
+    const created = service.createTrackDraft(
+      DEMO_COMPOSER_ID,
+      input,
+      composerHandle,
+      language,
+    );
     return jsonCreated(created);
   } catch (err) {
     return handleApiError(err);
