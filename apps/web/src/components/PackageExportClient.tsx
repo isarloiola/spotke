@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
+import { DEFAULT_ADMIN_PROFILE } from '@/lib/admin-profile';
 import type { ExportPreviewResult } from '@/lib/package-export-service';
 import type { CatalogExportRecord } from '@/lib/studio-persistence';
 
@@ -23,7 +24,7 @@ export function PackageExportClient() {
   const [bars, setBars] = useState<BarOption[]>([]);
   const [selectedBarId, setSelectedBarId] = useState<string>('');
   const [mode, setMode] = useState<'full' | 'delta'>('full');
-  const [createdBy, setCreatedBy] = useState('Estúdio Spotkê (PC Local)');
+  const [createdBy, setCreatedBy] = useState<string>(DEFAULT_ADMIN_PROFILE.handle);
   const [preview, setPreview] = useState<ExportPreviewResult | null>(null);
   const [history, setHistory] = useState<CatalogExportRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -106,7 +107,7 @@ export function PackageExportClient() {
         body: JSON.stringify({
           targetBarId: selectedBarId || null,
           mode,
-          createdBy: createdBy.trim() || 'Estúdio Spotkê (PC Local)',
+          createdBy: createdBy.trim() || DEFAULT_ADMIN_PROFILE.handle,
         }),
       });
 

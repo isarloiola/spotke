@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BPS_SCALE, type LyricsDocument } from '@spotke/shared';
 import type { TrackSyncReport } from '@/lib/local-gpu-runner';
+import { DEFAULT_ADMIN_PROFILE } from '@/lib/admin-profile';
 import type { LyricsSearchCandidate } from '@/lib/lyrics-lookup';
 import { formatTimecode } from '@/lib/lyrics-editor-utils';
 import { ArtistPicker, type ArtistSuggestion } from './ArtistPicker';
@@ -197,7 +198,7 @@ export function ComposerPortalClient() {
   const [uploadRightsSource, setUploadRightsSource] = useState<'artist_owner' | 'bar_repertoire'>(
     'artist_owner',
   );
-  const [uploadOriginBy, setUploadOriginBy] = useState('');
+  const [uploadOriginBy, setUploadOriginBy] = useState<string>(DEFAULT_ADMIN_PROFILE.handle);
   const [uploadOriginNotes, setUploadOriginNotes] = useState('');
   const [draftLyricsInput, setDraftLyricsInput] = useState('');
   const [startingDraftProcess, setStartingDraftProcess] = useState(false);
@@ -240,7 +241,7 @@ export function ComposerPortalClient() {
   const [publishRightsSource, setPublishRightsSource] = useState<'artist_owner' | 'bar_repertoire'>(
     'artist_owner',
   );
-  const [publishOriginBy, setPublishOriginBy] = useState('');
+  const [publishOriginBy, setPublishOriginBy] = useState<string>(DEFAULT_ADMIN_PROFILE.handle);
   const [publishOriginNotes, setPublishOriginNotes] = useState('');
   const [ecadAffiliated, setEcadAffiliated] = useState(false);
   const [oneStopConfirmed, setOneStopConfirmed] = useState(false);
@@ -363,7 +364,7 @@ export function ComposerPortalClient() {
         setPublishOriginNotes(selectedTrack.origin.notes ?? '');
       } else {
         setPublishRightsSource(selectedTrack.isOriginal === false ? 'bar_repertoire' : 'artist_owner');
-        setPublishOriginBy(selectedTrack.artistDisplay || '');
+        setPublishOriginBy(DEFAULT_ADMIN_PROFILE.handle);
         setPublishOriginNotes('');
       }
     }
@@ -462,7 +463,7 @@ export function ComposerPortalClient() {
     setUploadArtistPicture('');
     setUploadIsOriginal(true);
     setUploadRightsSource('artist_owner');
-    setUploadOriginBy('');
+    setUploadOriginBy(DEFAULT_ADMIN_PROFILE.handle);
     setUploadOriginNotes('');
     setRawLyricsText('');
     setLyricsCandidates([]);
@@ -632,7 +633,7 @@ export function ComposerPortalClient() {
           providedInstrumentalContentType:
             hasSeparateInstrumental && instrumentalFile ? instContentType : undefined,
           origin: {
-            uploadedBy: uploadOriginBy.trim() || artistDisplay.trim(),
+            uploadedBy: uploadOriginBy.trim() || DEFAULT_ADMIN_PROFILE.handle,
             rightsSource: uploadRightsSource,
             authorizedAt: new Date().toISOString(),
             notes: uploadOriginNotes.trim() || undefined,
@@ -834,7 +835,7 @@ export function ComposerPortalClient() {
           oneStopConfirmed,
           splits: normalizedSplits,
           origin: {
-            uploadedBy: publishOriginBy.trim() || selectedTrack.artistDisplay,
+            uploadedBy: publishOriginBy.trim() || DEFAULT_ADMIN_PROFILE.handle,
             rightsSource: publishRightsSource,
             authorizedAt: selectedTrack.origin?.authorizedAt ?? new Date().toISOString(),
             notes: publishOriginNotes.trim() || undefined,
@@ -1056,9 +1057,18 @@ export function ComposerPortalClient() {
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-5">
         <div>
-          <span className="text-[11px] font-bold tracking-widest text-sky-400 uppercase">
-            Spotkê · Estúdio de Catálogo
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold tracking-widest text-sky-400 uppercase">
+              Spotkê · Estúdio de Catálogo
+            </span>
+            <span
+              title={`${DEFAULT_ADMIN_PROFILE.roleLabel} conectado: ${DEFAULT_ADMIN_PROFILE.handle}`}
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              Admin · {DEFAULT_ADMIN_PROFILE.handle}
+            </span>
+          </div>
           <h1 className="mt-0.5 text-2xl font-black tracking-tight text-white sm:text-3xl">
             Envio, Sincronização e Direitos
           </h1>
