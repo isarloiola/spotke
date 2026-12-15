@@ -76,3 +76,14 @@ export type PayoutStatus = (typeof PAYOUT_STATUSES)[number];
 
 export const FINGERPRINT_PROVIDERS = ['acrcloud', 'audd'] as const;
 export type FingerprintProvider = (typeof FINGERPRINT_PROVIDERS)[number];
+
+/** Fontes de origem/autorização válidas para exportação no pacote .spotke. */
+export const TRACK_RIGHTS_SOURCES = ['artist_owner', 'bar_repertoire'] as const;
+export type TrackRightsSource = (typeof TRACK_RIGHTS_SOURCES)[number];
+
+/** Modos suportados na geração de pacotes .spotke. */
+export const PACKAGE_EXPORT_MODES = ['full', 'delta', 'backup'] as const;
+export type PackageExportMode = (typeof PACKAGE_EXPORT_MODES)[number];
+
+/** Versão atual do manifesto do formato .spotke. */
+export const SPOTKE_PACKAGE_FORMAT_VERSION = 1 as const;

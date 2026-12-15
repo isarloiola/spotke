@@ -41,3 +41,7 @@ temp/
 media-cache/
 uploads/
 data/
+
+# Pacotes offline e exportações .spotke
+*.spotke
+exports/
