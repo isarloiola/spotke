@@ -191,16 +191,16 @@ function runDownloaderJson<T>(
       }
 
       try {
-        const lastLine = stdoutBuf
+        const jsonLine = stdoutBuf
           .trim()
           .split('\n')
           .map((l) => l.trim())
-          .filter(Boolean)
-          .pop();
-        if (!lastLine) {
-          throw new Error('Saída vazia do downloader.');
+          .reverse()
+          .find((l) => l.startsWith('{'));
+        if (!jsonLine) {
+          throw new Error('Saída JSON vazia do downloader.');
         }
-        resolve(JSON.parse(lastLine) as T);
+        resolve(JSON.parse(jsonLine) as T);
       } catch (err) {
         reject(
           new DomainError(

@@ -79,11 +79,32 @@ MIN_SONG_DURATION_SEC = 55
 MAX_SONG_DURATION_SEC = 720
 
 
+class _QuietStderrLogger:
+    def debug(self, msg: str) -> None:
+        return None
+
+    def info(self, msg: str) -> None:
+        return None
+
+    def warning(self, msg: str) -> None:
+        return None
+
+    def error(self, msg: str) -> None:
+        if msg:
+            print(msg, file=sys.stderr)
+
+
 def _base_ydl_opts() -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
+        "noprogress": True,
+        "logger": _QuietStderrLogger(),
     }
+    node_bin = shutil.which("node")
+    if node_bin:
+        opts["js_runtimes"] = {"node": {"path": node_bin}}
+        opts["remote_components"] = ["ejs:github"]
     if os.environ.get("SSL_CERT_FILE"):
         opts["compat_opts"] = ["no-certifi"]
     return opts
@@ -399,12 +420,19 @@ def download_single_audio(raw_url: str, output_path: Path) -> dict[str, Any]:
 
 def _format_friendly_error(exc: Exception) -> str:
     msg = str(exc).strip() or "Falha ao processar link do YouTube."
-    if "Sign in to confirm" in msg or "age" in msg.lower():
+    low = msg.lower()
+    if "confirm you're not a bot" in low or "confirm you’re not a bot" in low:
+        return "O YouTube solicitou verificação anti-bot temporária para este vídeo."
+    if (
+        "age-restricted" in low
+        or "confirm your age" in low
+        or "sign in to confirm your age" in low
+    ):
         return (
-            "Este vídeo exige login ou confirmação de idade no YouTube. "
+            "Este vídeo exige confirmação de idade no YouTube. "
             "Baixe o MP3 manualmente e envie na aba Upload."
         )
-    if "Private video" in msg or "Video unavailable" in msg:
+    if "private video" in low or "video unavailable" in low:
         return "Vídeo privado ou indisponível no YouTube."
     return msg
 

@@ -478,6 +478,18 @@ async function lookupLyricsOnline(title, artistDisplay, durationMs) {
   return { lyrics: '', source: 'whisper-auto' };
 }
 
+function parseLastJsonLine(stdoutText) {
+  const jsonLine = String(stdoutText || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .reverse()
+    .find((l) => l.startsWith('{'));
+  if (!jsonLine) {
+    throw new Error('Saída JSON vazia do downloader Python.');
+  }
+  return JSON.parse(jsonLine);
+}
+
 function saveBatchesFile(batch) {
   let batches = [];
   if (existsSync(YOUTUBE_BATCHES_FILE)) {
@@ -518,7 +530,7 @@ async function main() {
     ],
     240_000,
   );
-  const preview = JSON.parse(rawPreview);
+  const preview = parseLastJsonLine(rawPreview);
   const entries =
     args.limitRun > 0 ? preview.entries.slice(0, args.limitRun) : preview.entries;
 
@@ -605,7 +617,7 @@ async function main() {
         [DOWNLOAD_SCRIPT, '--url', item.url, '--output', rawOutputPath],
         240_000,
       );
-      const dl = JSON.parse(dlOut.split('\n').filter(Boolean).pop());
+      const dl = parseLastJsonLine(dlOut);
       item.title = dl.title || item.title;
       item.artistDisplay = dl.artistDisplay || item.artistDisplay;
       if (dl.durationMs > 0) item.durationSec = Math.round(dl.durationMs / 1000);
