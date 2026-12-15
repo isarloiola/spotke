@@ -1,6 +1,6 @@
 import { getPlayerDb } from './db.js';
 
-export type MediaStemKind = 'instrumental' | 'vocals';
+export type MediaStemKind = 'instrumental' | 'vocals' | 'cover';
 
 export interface StorageDiagnostics {
   persisted: boolean;
@@ -9,7 +9,15 @@ export interface StorageDiagnostics {
   quotaMb: number | null;
 }
 
-function makeMediaKey(trackId: string, stem: MediaStemKind): string {
+function makeMediaKey(trackId: string, stem: MediaStemKind, revision?: string): string {
+  const revPart = revision ? `__rev_${revision.replace(/[^a-zA-Z0-9_-]/g, '_')}` : '';
+  if (stem === 'cover') {
+    return `${trackId}${revPart}__cover.jpg`;
+  }
+  return `${trackId}${revPart}__${stem}.audio`;
+}
+
+function makeLegacyMediaKey(trackId: string, stem: 'instrumental' | 'vocals'): string {
   return `${trackId}__${stem}.wav`;
 }
 
@@ -66,16 +74,7 @@ export async function requestPersistentStorageAndInspect(): Promise<StorageDiagn
   };
 }
 
-/**
- * Armazena e recupera os stems de áudio em OPFS (Origin Private File System),
- * com fallback transparente para IndexedDB quando OPFS não for suportado.
- */
-export async function saveStemMedia(
-  trackId: string,
-  stem: MediaStemKind,
-  buffer: ArrayBuffer,
-): Promise<void> {
-  const filename = makeMediaKey(trackId, stem);
+async function writeBlobByKey(filename: string, buffer: ArrayBuffer): Promise<void> {
   const opfsDir = await tryGetOpfsMediaDir(true);
 
   if (opfsDir) {
@@ -98,11 +97,7 @@ export async function saveStemMedia(
   });
 }
 
-export async function loadStemMedia(
-  trackId: string,
-  stem: MediaStemKind,
-): Promise<ArrayBuffer | null> {
-  const filename = makeMediaKey(trackId, stem);
+async function readBlobByKey(filename: string): Promise<ArrayBuffer | null> {
   const opfsDir = await tryGetOpfsMediaDir(false);
 
   if (opfsDir) {
@@ -120,31 +115,94 @@ export async function loadStemMedia(
   return record ? record.buffer.slice(0) : null;
 }
 
-export async function hasStemMedia(trackId: string): Promise<boolean> {
-  const [inst, voc] = await Promise.all([
-    loadStemMedia(trackId, 'instrumental'),
-    loadStemMedia(trackId, 'vocals'),
-  ]);
-  return Boolean(inst && voc);
-}
-
-export async function deleteStemMedia(trackId: string): Promise<void> {
+async function deleteBlobByKey(filename: string): Promise<void> {
   const opfsDir = await tryGetOpfsMediaDir(false);
   const db = await getPlayerDb();
 
-  for (const stem of ['instrumental', 'vocals'] as const) {
-    const filename = makeMediaKey(trackId, stem);
-    if (opfsDir) {
-      try {
-        await opfsDir.removeEntry(filename);
-      } catch {
-        // Ignora caso o arquivo não exista no OPFS
+  if (opfsDir) {
+    try {
+      await opfsDir.removeEntry(filename);
+    } catch {
+      // Ignora caso o arquivo não exista no OPFS
+    }
+  }
+  try {
+    await db.delete('media_blobs', filename);
+  } catch {
+    // Ignora caso o blob não exista no IndexedDB
+  }
+}
+
+export async function saveTrackAsset(
+  trackId: string,
+  stem: MediaStemKind,
+  buffer: ArrayBuffer,
+  revision?: string,
+): Promise<void> {
+  if (!revision && (stem === 'instrumental' || stem === 'vocals')) {
+    await writeBlobByKey(makeLegacyMediaKey(trackId, stem), buffer);
+    return;
+  }
+  await writeBlobByKey(makeMediaKey(trackId, stem, revision), buffer);
+}
+
+export async function loadTrackAsset(
+  trackId: string,
+  stem: MediaStemKind,
+  revision?: string,
+): Promise<ArrayBuffer | null> {
+  if (revision) {
+    const revData = await readBlobByKey(makeMediaKey(trackId, stem, revision));
+    if (revData) return revData;
+  }
+  if (stem === 'instrumental' || stem === 'vocals') {
+    const legacy = await readBlobByKey(makeLegacyMediaKey(trackId, stem));
+    if (legacy) return legacy;
+  }
+  return readBlobByKey(makeMediaKey(trackId, stem));
+}
+
+export async function deleteTrackAssetRevision(trackId: string, revision?: string): Promise<void> {
+  for (const stem of ['instrumental', 'vocals', 'cover'] as const) {
+    if (revision) {
+      await deleteBlobByKey(makeMediaKey(trackId, stem, revision));
+    } else {
+      await deleteBlobByKey(makeMediaKey(trackId, stem));
+      if (stem === 'instrumental' || stem === 'vocals') {
+        await deleteBlobByKey(makeLegacyMediaKey(trackId, stem));
       }
     }
-    try {
-      await db.delete('media_blobs', filename);
-    } catch {
-      // Ignora caso o blob não exista no IndexedDB
-    }
+  }
+}
+
+/**
+ * Armazena e recupera os stems de áudio em OPFS (Origin Private File System),
+ * com fallback transparente para IndexedDB quando OPFS não for suportado.
+ */
+export async function saveStemMedia(
+  trackId: string,
+  stem: 'instrumental' | 'vocals',
+  buffer: ArrayBuffer,
+): Promise<void> {
+  await saveTrackAsset(trackId, stem, buffer);
+}
+
+export async function loadStemMedia(
+  trackId: string,
+  stem: 'instrumental' | 'vocals',
+): Promise<ArrayBuffer | null> {
+  return loadTrackAsset(trackId, stem);
+}
+
+export async function hasStemMedia(trackId: string, revision?: string): Promise<boolean> {
+  const inst = await loadTrackAsset(trackId, 'instrumental', revision);
+  return Boolean(inst && inst.byteLength > 0);
+}
+
+export async function deleteStemMedia(trackId: string, revision?: string): Promise<void> {
+  await deleteTrackAssetRevision(trackId, revision);
+  if (revision) {
+    // Limpa também entradas legadas caso existam
+    await deleteTrackAssetRevision(trackId);
   }
 }

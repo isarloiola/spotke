@@ -1,5 +1,11 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { LyricsDocument, PlayEventInput } from '@spotke/shared';
+import type {
+  LyricsDocument,
+  PackageLicenseNotice,
+  PackageTrackSocialLinks,
+  PlayEventInput,
+  TrackOrigin,
+} from '@spotke/shared';
 
 export interface CachedTrackRecord {
   trackId: string;
@@ -11,9 +17,17 @@ export interface CachedTrackRecord {
   durationMs: number;
   lufsIntegrated: number;
   catalogVersion?: number;
+  trackVersion?: number;
+  mediaRevision?: string;
   defaultPitchSemitones?: number;
   musicalKey?: string;
+  language?: string;
   hasRealAudio?: boolean;
+  hasGuideVocal?: boolean;
+  hasCover?: boolean;
+  source?: 'pilot' | 'server' | 'spotke-package';
+  origin?: TrackOrigin;
+  socialLinks?: PackageTrackSocialLinks;
   instrumentalUrl?: string;
   vocalsUrl?: string;
   lyrics: LyricsDocument;
@@ -45,6 +59,17 @@ export interface BarPromotionBanner {
   displaySeconds: number;
 }
 
+export interface ImportedPackageHistoryEntry {
+  packageId: string;
+  catalogVersion: number;
+  mode: 'full' | 'delta' | 'backup';
+  importedAt: string;
+  added: number;
+  updated: number;
+  removed: number;
+  ignored: number;
+}
+
 export interface PlayerConfigState {
   key: 'config';
   barName: string;
@@ -52,6 +77,12 @@ export interface PlayerConfigState {
   paired: boolean;
   pilotSeeded: boolean;
   pilotSeedVersion?: number;
+  targetBarId?: string | null;
+  importedCatalogVersion?: number;
+  lastImportedPackageId?: string | null;
+  lastImportedAt?: string | null;
+  licenseNotice?: PackageLicenseNotice | null;
+  importedPackages?: ImportedPackageHistoryEntry[];
 }
 
 export interface MediaBlobRecord {

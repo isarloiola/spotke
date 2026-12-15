@@ -35,14 +35,20 @@ import {
   type BarPromotionBanner,
   type CachedTrackRecord,
   type LocalQueueItem,
+  type PlayerConfigState,
 } from './storage/db.js';
 import {
   deleteStemMedia,
-  loadStemMedia,
+  loadTrackAsset,
   requestPersistentStorageAndInspect,
   saveStemMedia,
   type StorageDiagnostics,
 } from './storage/opfs.js';
+import {
+  exportLocalLibraryBackup,
+  importSpotkePackage,
+  type PackageImportSummary,
+} from './storage/package-manager.js';
 import { PlayEventOutbox } from './storage/outbox.js';
 
 const INITIAL_ENGINE_STATE: KaraokeEngineState = {
@@ -67,10 +73,17 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [barName, setBarName] = useState('Bar Piloto Spotkê');
   const [barSlug, setBarSlug] = useState('bar-piloto');
+  const [playerConfig, setPlayerConfig] = useState<PlayerConfigState | null>(null);
   const [catalog, setCatalog] = useState<CachedTrackRecord[]>([]);
   const [queue, setQueue] = useState<LocalQueueItem[]>([]);
   const [promotions, setPromotions] = useState<BarPromotionBanner[]>([]);
   const [promoIdx, setPromoIdx] = useState(0);
+  const [packageStatus, setPackageStatus] = useState<{
+    type: 'ok' | 'err';
+    message: string;
+    summary?: PackageImportSummary;
+  } | null>(null);
+  const [packageBusy, setPackageBusy] = useState(false);
 
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getEffectiveApiBaseUrl() ?? '');
   const [syncConnected, setSyncConnected] = useState(false);
@@ -176,11 +189,11 @@ export function App() {
 
       for (const remoteTrack of manifest.tracks) {
         const local = existing.get(remoteTrack.trackId);
+        const localVer = local?.trackVersion ?? local?.catalogVersion ?? (local ? 1 : 0);
         const becameRealAudio = Boolean(remoteTrack.hasRealAudio) && !local?.hasRealAudio;
-        const versionChanged =
-          remoteTrack.catalogVersion > (local?.catalogVersion ?? (local ? 1 : 0));
+        const versionChanged = remoteTrack.catalogVersion > localVer;
 
-        if (!local || versionChanged || becameRealAudio) {
+        if (!local || versionChanged || (becameRealAudio && local.source !== 'spotke-package')) {
           const lyrics = remoteTrack.lyrics ?? local?.lyrics;
           if (!lyrics) continue;
 
@@ -233,13 +246,14 @@ export function App() {
         }
       }
 
-      // Remove do cache offline local as faixas que foram excluídas no servidor
+      // Remove do cache offline local apenas faixas vindas do servidor (nunca faixas de pacotes .spotke)
       const remoteIds = new Set(manifest.tracks.map((t) => t.trackId));
-      for (const localId of Array.from(existing.keys())) {
+      for (const [localId, localRec] of Array.from(existing.entries())) {
+        if (localRec.source === 'spotke-package') continue;
         if (!remoteIds.has(localId)) {
           await db.delete('catalog', localId);
           existing.delete(localId);
-          void deleteStemMedia(localId);
+          void deleteStemMedia(localId, localRec.mediaRevision);
         }
       }
 
@@ -392,6 +406,7 @@ export function App() {
 
       if (!active) return;
       setStorageDiagnostics(diag);
+      setPlayerConfig(boot.config);
       setBarName(boot.config.barName);
       setBarSlug(boot.config.barSlug);
       setCatalog(boot.catalog);
@@ -619,33 +634,39 @@ export function App() {
       if (!track) return false;
 
       let [instBuf, vocBuf] = await Promise.all([
-        loadStemMedia(item.trackId, 'instrumental'),
-        loadStemMedia(item.trackId, 'vocals'),
+        loadTrackAsset(item.trackId, 'instrumental', track.mediaRevision),
+        loadTrackAsset(item.trackId, 'vocals', track.mediaRevision),
       ]);
 
-      if ((!instBuf || !vocBuf) && track.hasRealAudio && track.instrumentalUrl && track.vocalsUrl) {
-        const effectiveBase = (apiBaseUrl || getEffectiveApiBaseUrl() || '').replace(/\/+$/, '');
-        if (!effectiveBase) return false;
-        const [instRes, vocRes] = await Promise.all([
-          fetch(`${effectiveBase}${track.instrumentalUrl}`),
-          fetch(`${effectiveBase}${track.vocalsUrl}`),
-        ]);
-        if (!instRes.ok || !vocRes.ok) {
-          return false;
-        }
-        const [downloadedInst, downloadedVoc] = await Promise.all([
-          instRes.arrayBuffer(),
-          vocRes.arrayBuffer(),
-        ]);
-        await Promise.all([
-          saveStemMedia(item.trackId, 'instrumental', downloadedInst),
-          saveStemMedia(item.trackId, 'vocals', downloadedVoc),
-        ]);
-        instBuf = downloadedInst;
-        vocBuf = downloadedVoc;
+      if (instBuf && instBuf.byteLength > 0) {
+        await engine.loadStems(instBuf, vocBuf);
+        engine.setPitchSemitones(0);
+        loadedItemIdRef.current = item.id;
+        return true;
       }
 
-      if (!instBuf || !vocBuf) {
+      if (track.hasRealAudio && track.instrumentalUrl) {
+        const effectiveBase = (apiBaseUrl || getEffectiveApiBaseUrl() || '').replace(/\/+$/, '');
+        if (!effectiveBase) return false;
+        const instRes = await fetch(`${effectiveBase}${track.instrumentalUrl}`);
+        if (!instRes.ok) {
+          return false;
+        }
+        const downloadedInst = await instRes.arrayBuffer();
+        await saveStemMedia(item.trackId, 'instrumental', downloadedInst);
+        instBuf = downloadedInst;
+
+        if (track.vocalsUrl) {
+          const vocRes = await fetch(`${effectiveBase}${track.vocalsUrl}`).catch(() => null);
+          if (vocRes?.ok) {
+            const downloadedVoc = await vocRes.arrayBuffer();
+            await saveStemMedia(item.trackId, 'vocals', downloadedVoc);
+            vocBuf = downloadedVoc;
+          }
+        }
+      }
+
+      if (!instBuf) {
         if (track.hasRealAudio) return false;
         const generated = synthesizeFallbackTrackStems(track.lyrics);
         await Promise.all([
@@ -884,6 +905,93 @@ export function App() {
     }
   }, [apiBaseUrl, rebuildOutboxClient]);
 
+  const handleImportSpotkePackage = useCallback(async (file: File) => {
+    setPackageBusy(true);
+    setPackageStatus(null);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const summary = await importSpotkePackage(bytes);
+
+      const db = await getPlayerDb();
+      const [nextCatalog, nextQueueRaw, nextConfig, nextDiag] = await Promise.all([
+        db.getAll('catalog'),
+        db.getAll('queue'),
+        db.get('player_state', 'config'),
+        requestPersistentStorageAndInspect(),
+      ]);
+
+      const nextQueue = [...nextQueueRaw].sort((a, b) => a.addedAt.localeCompare(b.addedAt));
+      setCatalog(nextCatalog);
+      setQueue(nextQueue);
+      setStorageDiagnostics(nextDiag);
+      if (nextConfig) {
+        setPlayerConfig(nextConfig);
+        setBarName(nextConfig.barName);
+      }
+
+      // Se a música tocando agora foi removida por tombstone, encerra e avança
+      const activeHead = queueRef.current[0];
+      if (activeHead && !nextCatalog.some((t) => t.trackId === activeHead.trackId)) {
+        engineRef.current?.stop();
+        loadedItemIdRef.current = null;
+        autoStartingItemIdRef.current = null;
+        currentStartedAtRef.current = null;
+        setStageMode('intermission');
+      }
+
+      setPackageStatus({
+        type: 'ok',
+        summary,
+        message: `Importação concluída: ${summary.added} novas, ${summary.updated} atualizadas, ${summary.removed} removidas, ${summary.ignored} ignoradas.`,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível importar o pacote .spotke. Catálogo anterior mantido intacto.';
+      setPackageStatus({
+        type: 'err',
+        message: msg,
+      });
+    } finally {
+      setPackageBusy(false);
+    }
+  }, []);
+
+  const handleExportBackup = useCallback(async () => {
+    setPackageBusy(true);
+    setPackageStatus(null);
+    try {
+      const backup = await exportLocalLibraryBackup();
+      const copy = new Uint8Array(backup.bytes.byteLength);
+      copy.set(backup.bytes);
+      const blob = new Blob([copy.buffer], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = backup.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      const mb = (backup.sizeBytes / (1024 * 1024)).toFixed(2);
+      setPackageStatus({
+        type: 'ok',
+        message: `Backup "${backup.filename}" exportado (${backup.trackCount} faixa(s) · ${mb} MB).`,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Não foi possível gerar o backup local.';
+      setPackageStatus({
+        type: 'err',
+        message: msg,
+      });
+    } finally {
+      setPackageBusy(false);
+    }
+  }, []);
+
   if (loading) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-black text-zinc-200">
@@ -927,10 +1035,15 @@ export function App() {
         pairingCode={pairingCode}
         engineState={engineState}
         catalog={catalog}
+        playerConfig={playerConfig}
+        packageStatus={packageStatus}
+        packageBusy={packageBusy}
         storageDiagnostics={storageDiagnostics}
         pendingOutboxCount={pendingOutboxCount}
         lastSyncMessage={lastSyncMessage}
         onClose={() => setOperatorOpen(false)}
+        onImportPackage={(file) => void handleImportSpotkePackage(file)}
+        onExportBackup={() => void handleExportBackup()}
         onPlay={() => void handleStartOrResume()}
         onPause={handlePause}
         onRestart={() => void handleRestart()}

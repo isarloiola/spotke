@@ -1,7 +1,11 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { KaraokeEngineState } from '@spotke/audio-engine';
-import type { CachedTrackRecord } from '../storage/db.js';
+import type { CachedTrackRecord, PlayerConfigState } from '../storage/db.js';
 import type { StorageDiagnostics } from '../storage/opfs.js';
+import {
+  isLicenseNoticeExpired,
+  type PackageImportSummary,
+} from '../storage/package-manager.js';
 
 export interface OperatorDockProps {
   open: boolean;
@@ -12,10 +16,19 @@ export interface OperatorDockProps {
   pairingCode: string | null;
   engineState: KaraokeEngineState;
   catalog: CachedTrackRecord[];
+  playerConfig: PlayerConfigState | null;
+  packageStatus: {
+    type: 'ok' | 'err';
+    message: string;
+    summary?: PackageImportSummary;
+  } | null;
+  packageBusy: boolean;
   storageDiagnostics: StorageDiagnostics | null;
   pendingOutboxCount: number;
   lastSyncMessage: string | null;
   onClose: () => void;
+  onImportPackage: (file: File) => void;
+  onExportBackup: () => void;
   onPlay: () => void;
   onPause: () => void;
   onRestart: () => void;
@@ -37,10 +50,15 @@ export function OperatorDock({
   pairingCode,
   engineState,
   catalog,
+  playerConfig,
+  packageStatus,
+  packageBusy,
   storageDiagnostics,
   pendingOutboxCount,
   lastSyncMessage,
   onClose,
+  onImportPackage,
+  onExportBackup,
   onPlay,
   onPause,
   onRestart,
@@ -56,8 +74,11 @@ export function OperatorDock({
   const [singerName, setSingerName] = useState('');
   const [tableLabel, setTableLabel] = useState('Mesa 01');
   const [apiUrlInput, setApiUrlInput] = useState(apiBaseUrl);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!open) return null;
+
+  const licenseExpired = isLicenseNoticeExpired(playerConfig?.licenseNotice);
 
   const filteredCatalog = catalog.filter((track) => {
     const q = searchTerm.trim().toLowerCase();
@@ -91,6 +112,82 @@ export function OperatorDock({
         </div>
 
         <div className="mt-5 flex-1 space-y-6 overflow-y-auto pr-1">
+          {/* Importação e Backup Local (.spotke) */}
+          <section className="space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/5 p-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold tracking-wider text-amber-300 uppercase">
+                Pacotes Offline (.spotke)
+              </h3>
+              <span className="rounded bg-zinc-900 px-2 py-0.5 text-[11px] font-bold text-zinc-200">
+                Catálogo v{playerConfig?.importedCatalogVersion ?? 0} · {catalog.length} faixa(s)
+              </span>
+            </div>
+
+            {licenseExpired && (
+              <div className="rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-[11px] text-amber-200">
+                Aviso administrativo: a licença informada no último pacote venceu em{' '}
+                {new Date(playerConfig!.licenseNotice!.expiresAt!).toLocaleDateString('pt-BR')}. O
+                player continua funcionando normalmente durante a noite.
+              </div>
+            )}
+
+            <p className="text-[11px] text-zinc-400">
+              {playerConfig?.lastImportedAt
+                ? `Última atualização em ${new Date(playerConfig.lastImportedAt).toLocaleString('pt-BR')}`
+                : 'Importe um arquivo .spotke por pen drive para tocar 100% sem internet.'}
+            </p>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".spotke,.zip"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  onImportPackage(file);
+                }
+                e.target.value = '';
+              }}
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={packageBusy}
+                onClick={() => fileInputRef.current?.click()}
+                className="cursor-pointer rounded-lg bg-amber-500 px-3 py-2 font-extrabold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                {packageBusy ? 'Processando...' : 'Importar pacote'}
+              </button>
+              <button
+                type="button"
+                disabled={packageBusy || catalog.length === 0}
+                onClick={onExportBackup}
+                className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-bold text-zinc-100 hover:border-sky-400 disabled:opacity-40"
+              >
+                Exportar backup
+              </button>
+            </div>
+
+            {packageStatus && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-[11px] ${
+                  packageStatus.type === 'ok'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                    : 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                }`}
+              >
+                <p className="font-bold">{packageStatus.message}</p>
+                {packageStatus.summary?.warnings.map((w, idx) => (
+                  <p key={idx} className="mt-1 text-amber-300">
+                    {w}
+                  </p>
+                ))}
+              </div>
+            )}
+          </section>
+
           {/* Transporte de emergência */}
           <section className="space-y-2">
             <h3 className="text-xs font-bold tracking-wider text-zinc-400 uppercase">

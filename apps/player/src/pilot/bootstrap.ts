@@ -51,7 +51,11 @@ export async function bootstrapPilotPlayer(): Promise<PilotBootstrapResult> {
   const db = await getPlayerDb();
   const existingConfig = await db.get('player_state', 'config');
 
-  if (!existingConfig?.pilotSeeded || (existingConfig.pilotSeedVersion ?? 1) < CURRENT_PILOT_SEED_VERSION) {
+  const alreadyImportedPackage = Boolean(existingConfig?.lastImportedPackageId);
+  if (
+    !alreadyImportedPackage &&
+    (!existingConfig?.pilotSeeded || (existingConfig.pilotSeedVersion ?? 1) < CURRENT_PILOT_SEED_VERSION)
+  ) {
     const demos = buildDemoPilotTracks();
     const nowIso = new Date().toISOString();
 
