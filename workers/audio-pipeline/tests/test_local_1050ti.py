@@ -17,7 +17,11 @@ from lyrics_verifier import (  # noqa: E402
     verify_and_repair_lyrics,
 )
 from process_track_job import (  # noqa: E402
+    _build_bilingual_prompt,
+    _detect_dominant_language,
+    _detect_line_language,
     _resolve_whisper_language,
+    _resolve_whisper_languages,
     _run_forced_alignment_whisper,
     align_lyrics_with_vocal_activity,
     build_lyrics_from_aligned_segments,
@@ -419,6 +423,33 @@ class Local1050TiWorkerTests(unittest.TestCase):
         rec_en = reconcile_lyrics_with_asr(en_lines, extract_asr_words(en_asr), 20_000)
         self.assertEqual(rec_en["keptLines"], en_lines)
         self.assertEqual(rec_en["removedUnsungLines"], [])
+
+        # Suporte bilíngue (Inglês + Espanhol, Português + Inglês, Multi)
+        self.assertEqual(_resolve_whisper_languages("en+es"), (["en", "es"], "en+es"))
+        self.assertEqual(_resolve_whisper_languages("pt+en"), (["pt", "en"], "pt+en"))
+        self.assertEqual(_resolve_whisper_languages("multi"), (["pt", "en", "es"], "multi"))
+        self.assertEqual(
+            _detect_line_language("I know you want me tonight", ["en", "es"]),
+            "en",
+        )
+        self.assertEqual(
+            _detect_line_language("Dime qué quieres esta noche conmigo", ["en", "es"]),
+            "es",
+        )
+        self.assertEqual(
+            _detect_line_language("Não sei se você vai voltar hoje", ["pt", "en"]),
+            "pt",
+        )
+        mixed = [
+            "Dime qué quieres esta noche conmigo",
+            "Yo quiero bailar contigo hasta el amanecer",
+            "I know you want me tonight",
+        ]
+        self.assertEqual(_detect_dominant_language(mixed, ["en", "es"]), "es")
+        prompt = _build_bilingual_prompt(mixed, ["en", "es"])
+        self.assertIsNotNone(prompt)
+        self.assertIn("Dime qué quieres", prompt or "")
+        self.assertIn("I know you want me tonight", prompt or "")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ import {
   buildDigitalContractText,
   ComposerPortalService,
   DIGITAL_CONTRACT_VERSION,
+  formatArtistsDisplay,
   sha256Hex,
 } from '../lib/composer-service';
 import { createR2PresignedPutUrl } from '../lib/r2-storage';
@@ -559,5 +560,67 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
     expect(catalog.items.some((item) => item.trackId === track.id && item.artistDisplay === 'Lil Peep')).toBe(
       true,
     );
+  });
+
+  it('suporta múltiplos artistas por faixa (artists[]) e idioma bilíngue en+es sem perder a letra', async () => {
+    expect(formatArtistsDisplay([{ name: 'Lil Peep' }])).toBe('Lil Peep');
+    expect(formatArtistsDisplay([{ name: 'Lil Peep' }, { name: 'Lil Tracy' }])).toBe(
+      'Lil Peep & Lil Tracy',
+    );
+    expect(
+      formatArtistsDisplay([
+        { name: 'Artista A' },
+        { name: 'Artista B' },
+        { name: 'Artista C' },
+      ]),
+    ).toBe('Artista A, Artista B & Artista C');
+
+    const composerService = new ComposerPortalService({ persistToDisk: false });
+    const { track } = composerService.createTrackDraft(
+      'composer-collab-1',
+      {
+        title: 'Witchblades',
+        artistDisplay: 'Lil Peep & Lil Tracy',
+        genre: 'Rap / Trap',
+        isOriginal: false,
+        rawLyricsText: 'Switchblades, cocaine\nDime qué quieres esta noche',
+        uploadFilename: 'witchblades.mp3',
+        uploadContentType: 'audio/mpeg',
+        uploadSizeBytes: 3_000_000,
+        hasSeparateInstrumental: false,
+      },
+      '@lilpeep',
+      'en+es',
+      undefined,
+      [
+        { name: 'Lil Peep', instagramHandle: '@lilpeep' },
+        { name: 'Lil Tracy', instagramHandle: '@tracyminajj' },
+      ],
+    );
+
+    expect(track.artistDisplay).toBe('Lil Peep & Lil Tracy');
+    expect(track.artists).toHaveLength(2);
+    expect(track.language).toBe('en+es');
+
+    const dir = getArtistDirectoryService();
+    expect(dir.searchLocal('Lil Peep').some((a) => a.name === 'Lil Peep')).toBe(true);
+    expect(dir.searchLocal('Lil Tracy').some((a) => a.name === 'Lil Tracy')).toBe(true);
+
+    await composerService.startTrackProcessing(track.id);
+    const lyricsBefore = structuredClone(composerService.getTrackById(track.id).lyrics);
+
+    const updated = composerService.updateTrackMetadata(track.id, {
+      artists: [
+        { name: 'Lil Peep', instagramHandle: '@lilpeep' },
+        { name: 'Lil Tracy', instagramHandle: '@tracyminajj' },
+        { name: 'Cold Hart' },
+      ],
+      language: 'en+es',
+    });
+
+    expect(updated.artistDisplay).toBe('Lil Peep, Lil Tracy & Cold Hart');
+    expect(updated.artists).toHaveLength(3);
+    expect(updated.language).toBe('en+es');
+    expect(updated.lyrics).toEqual(lyricsBefore);
   });
 });

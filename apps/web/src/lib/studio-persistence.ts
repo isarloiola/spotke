@@ -82,6 +82,7 @@ export function loadStudioStateFromFile(filePath: string): PersistedStudioState 
       tracks: Array.isArray(parsed.tracks)
         ? parsed.tracks.map((t) => ({
             ...t,
+            artists: Array.isArray(t.artists) ? t.artists : undefined,
             origin: (t.origin ?? null) as TrackOrigin | null,
             coverKey: t.coverKey ?? null,
           }))

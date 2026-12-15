@@ -1,8 +1,17 @@
 import { createTrackInputSchema } from '@spotke/shared';
+import { z } from 'zod';
 import { getComposerPortalService } from '@/lib/composer-service';
 import { handleApiError, jsonCreated, jsonOk } from '@/lib/http';
 
 const DEMO_COMPOSER_ID = 'composer-demo-1';
+
+const trackArtistCreditSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  instagramHandle: z.string().trim().max(120).optional(),
+  spotifyUrl: z.string().trim().max(240).optional(),
+  tiktokUrl: z.string().trim().max(240).optional(),
+  pictureUrl: z.string().trim().max(300).optional(),
+});
 
 export async function GET(request: Request) {
   try {
@@ -19,6 +28,7 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const input = createTrackInputSchema.parse(body);
+    const artists = z.array(trackArtistCreditSchema).max(10).optional().parse(body?.artists);
     const composerHandle =
       typeof body?.composerHandle === 'string' && body.composerHandle.trim()
         ? body.composerHandle.trim()
@@ -46,6 +56,7 @@ export async function POST(request: Request) {
         spotify: spotifyUrl,
         tiktok: tiktokUrl,
       },
+      artists,
     );
     return jsonCreated(created);
   } catch (err) {

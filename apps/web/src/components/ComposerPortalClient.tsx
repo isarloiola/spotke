@@ -40,10 +40,19 @@ interface TrackOriginView {
   notes?: string;
 }
 
+interface ArtistCreditView {
+  name: string;
+  instagramHandle?: string;
+  spotifyUrl?: string;
+  tiktokUrl?: string;
+  pictureUrl?: string;
+}
+
 interface ComposerTrackView {
   id: string;
   title: string;
   artistDisplay: string;
+  artists?: ArtistCreditView[];
   composerHandle: string;
   genre: string;
   language?: string;
@@ -95,6 +104,98 @@ const QUICK_GENRES = [
   'Eletrônica',
   'Funk',
 ] as const;
+
+const LANGUAGE_OPTIONS = [
+  { value: 'auto', label: 'Detectar automaticamente (PT / EN / ES)' },
+  { value: 'pt-BR', label: 'Português (PT-BR)' },
+  { value: 'en-US', label: 'Inglês (EN)' },
+  { value: 'es-ES', label: 'Espanhol (ES)' },
+  { value: 'en+es', label: 'Bilíngue — Inglês + Espanhol (EN + ES)' },
+  { value: 'pt+en', label: 'Bilíngue — Português + Inglês (PT + EN)' },
+  { value: 'pt+es', label: 'Bilíngue — Português + Espanhol (PT + ES)' },
+  { value: 'multi', label: 'Multilíngue (2+ idiomas misturados)' },
+] as const;
+
+function formatArtistsDisplayLocal(artists: readonly ArtistCreditView[]): string {
+  const names = artists.map((a) => a.name.trim()).filter(Boolean);
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0]!;
+  if (names.length === 2) return `${names[0]} & ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} & ${names[names.length - 1]}`;
+}
+
+function appendArtistCredit(
+  current: readonly ArtistCreditView[],
+  candidate: ArtistCreditView,
+): ArtistCreditView[] {
+  const cleanName = candidate.name.trim();
+  if (!cleanName) return [...current];
+  const key = cleanName.toLowerCase();
+  if (current.some((item) => item.name.trim().toLowerCase() === key)) {
+    return [...current];
+  }
+  return [
+    ...current,
+    {
+      name: cleanName,
+      instagramHandle: candidate.instagramHandle?.trim() || undefined,
+      spotifyUrl: candidate.spotifyUrl?.trim() || undefined,
+      tiktokUrl: candidate.tiktokUrl?.trim() || undefined,
+      pictureUrl: candidate.pictureUrl?.trim() || undefined,
+    },
+  ];
+}
+
+function SelectedArtistsChips({
+  artists,
+  onRemove,
+}: {
+  artists: readonly ArtistCreditView[];
+  onRemove: (index: number) => void;
+}) {
+  if (artists.length === 0) return null;
+  return (
+    <div className="mt-2 space-y-1.5">
+      <div className="flex flex-wrap gap-2">
+        {artists.map((artist, idx) => (
+          <div
+            key={`${artist.name}-${idx}`}
+            className="inline-flex items-center gap-2 rounded-full border border-sky-500/40 bg-sky-500/10 py-1 pr-2 pl-1.5 text-xs"
+          >
+            {artist.pictureUrl ? (
+              <img
+                src={artist.pictureUrl}
+                alt={artist.name}
+                className="h-5 w-5 rounded-full object-cover"
+              />
+            ) : (
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-sky-500/20 text-[10px] font-black text-sky-200">
+                {artist.name.slice(0, 2).toUpperCase()}
+              </span>
+            )}
+            <span className="font-bold text-white">{artist.name}</span>
+            {artist.instagramHandle && (
+              <span className="text-[11px] text-sky-300">{artist.instagramHandle}</span>
+            )}
+            <button
+              type="button"
+              onClick={() => onRemove(idx)}
+              aria-label={`Remover artista ${artist.name}`}
+              className="cursor-pointer rounded-full px-1.5 text-xs font-bold text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            >
+              ×
+            </button>
+          </div>
+        ))}
+      </div>
+      {artists.length >= 2 && (
+        <p className="text-[11px] text-emerald-300">
+          Exibição no cardápio: <strong>{formatArtistsDisplayLocal(artists)}</strong>
+        </p>
+      )}
+    </div>
+  );
+}
 
 function inferAudioContentType(file: File | null): SupportedAudioMime {
   if (!file) return 'audio/wav';
@@ -186,11 +287,10 @@ export function ComposerPortalClient() {
   // Estado do formulário de Upload (sem pré-carregamentos fictícios)
   const [title, setTitle] = useState('');
   const [artistDisplay, setArtistDisplay] = useState('');
+  const [uploadArtists, setUploadArtists] = useState<ArtistCreditView[]>([]);
   const [composerHandle, setComposerHandle] = useState('');
   const [genre, setGenre] = useState('');
-  const [uploadLanguage, setUploadLanguage] = useState<'auto' | 'pt-BR' | 'en-US' | 'es-ES'>(
-    'auto',
-  );
+  const [uploadLanguage, setUploadLanguage] = useState<string>('auto');
   const [uploadSpotifyUrl, setUploadSpotifyUrl] = useState('');
   const [uploadTiktokUrl, setUploadTiktokUrl] = useState('');
   const [uploadArtistPicture, setUploadArtistPicture] = useState('');
@@ -226,6 +326,7 @@ export function ComposerPortalClient() {
   const [showMetadataEditor, setShowMetadataEditor] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editArtist, setEditArtist] = useState('');
+  const [editArtists, setEditArtists] = useState<ArtistCreditView[]>([]);
   const [editHandle, setEditHandle] = useState('');
   const [editGenre, setEditGenre] = useState('');
   const [editLanguage, setEditLanguage] = useState('auto');
@@ -354,7 +455,21 @@ export function ComposerPortalClient() {
 
     if (trackChanged || !showMetadataEditor) {
       setEditTitle(selectedTrack.title);
-      setEditArtist(selectedTrack.artistDisplay);
+      const initialCredits: ArtistCreditView[] =
+        selectedTrack.artists && selectedTrack.artists.length > 0
+          ? selectedTrack.artists
+          : selectedTrack.artistDisplay
+            ? [
+                {
+                  name: selectedTrack.artistDisplay,
+                  instagramHandle: selectedTrack.composerHandle || undefined,
+                  spotifyUrl: selectedTrack.socialLinks?.spotify,
+                  tiktokUrl: selectedTrack.socialLinks?.tiktok,
+                },
+              ]
+            : [];
+      setEditArtists(initialCredits);
+      setEditArtist('');
       setEditHandle(selectedTrack.composerHandle ?? '');
       setEditGenre(selectedTrack.genre);
       setEditLanguage(selectedTrack.language ?? 'auto');
@@ -460,8 +575,10 @@ export function ComposerPortalClient() {
     setSelectedId(null);
     setTitle('');
     setArtistDisplay('');
+    setUploadArtists([]);
     setComposerHandle('');
     setGenre('');
+    setUploadLanguage('auto');
     setUploadSpotifyUrl('');
     setUploadTiktokUrl('');
     setUploadArtistPicture('');
@@ -485,7 +602,10 @@ export function ComposerPortalClient() {
 
   const handleLookupLyrics = async (mode: 'upload' | 'draft') => {
     const targetTitle = mode === 'upload' ? title.trim() : editTitle.trim();
-    const targetArtist = mode === 'upload' ? artistDisplay.trim() : editArtist.trim();
+    const targetArtist =
+      mode === 'upload'
+        ? uploadArtists[0]?.name || artistDisplay.trim()
+        : editArtists[0]?.name || editArtist.trim() || selectedTrack?.artistDisplay || '';
     const targetDurationMs =
       mode === 'upload' ? localAudioDurationMs : (selectedTrack?.durationMs ?? null);
 
@@ -569,28 +689,88 @@ export function ComposerPortalClient() {
   };
 
   const handleSelectUploadArtist = (artist: ArtistSuggestion) => {
-    setArtistDisplay(artist.name);
-    setComposerHandle(artist.instagramHandle || '');
-    setUploadSpotifyUrl(artist.spotifyUrl || '');
-    setUploadTiktokUrl(artist.tiktokUrl || '');
-    setUploadArtistPicture(artist.pictureUrl || '');
-    if (artist.genre) {
-      setGenre(artist.genre);
+    const wasEmpty = uploadArtists.length === 0;
+    const credit: ArtistCreditView = {
+      name: artist.name,
+      instagramHandle: artist.instagramHandle || undefined,
+      spotifyUrl: artist.spotifyUrl || undefined,
+      tiktokUrl: artist.tiktokUrl || undefined,
+      pictureUrl: artist.pictureUrl || undefined,
+    };
+    setUploadArtists((prev) => appendArtistCredit(prev, credit));
+    setArtistDisplay('');
+    setUploadArtistPicture('');
+
+    if (wasEmpty) {
+      setComposerHandle(artist.instagramHandle || '');
+      setUploadSpotifyUrl(artist.spotifyUrl || '');
+      setUploadTiktokUrl(artist.tiktokUrl || '');
+      if (artist.genre) setGenre(artist.genre);
+      setUploadIsOriginal(artist.isOriginal);
+      setUploadRightsSource(artist.isOriginal ? 'artist_owner' : 'bar_repertoire');
+    } else {
+      if (!composerHandle.trim() && artist.instagramHandle) setComposerHandle(artist.instagramHandle);
+      if (!uploadSpotifyUrl.trim() && artist.spotifyUrl) setUploadSpotifyUrl(artist.spotifyUrl);
+      if (!uploadTiktokUrl.trim() && artist.tiktokUrl) setUploadTiktokUrl(artist.tiktokUrl);
+      if (!genre.trim() && artist.genre) setGenre(artist.genre);
     }
-    setUploadIsOriginal(artist.isOriginal);
-    setUploadRightsSource(artist.isOriginal ? 'artist_owner' : 'bar_repertoire');
+  };
+
+  const handleAddManualUploadArtist = () => {
+    const clean = artistDisplay.trim();
+    if (!clean) return;
+    setUploadArtists((prev) =>
+      appendArtistCredit(prev, {
+        name: clean,
+        instagramHandle: composerHandle.trim() || undefined,
+        spotifyUrl: uploadSpotifyUrl.trim() || undefined,
+        tiktokUrl: uploadTiktokUrl.trim() || undefined,
+      }),
+    );
+    setArtistDisplay('');
+    setUploadArtistPicture('');
   };
 
   const handleSelectEditArtist = (artist: ArtistSuggestion) => {
-    setEditArtist(artist.name);
-    setEditHandle(artist.instagramHandle || '');
-    setEditSpotifyUrl(artist.spotifyUrl || '');
-    setEditTiktokUrl(artist.tiktokUrl || '');
-    setEditArtistPicture(artist.pictureUrl || '');
-    if (artist.genre) {
-      setEditGenre(artist.genre);
+    const wasEmpty = editArtists.length === 0;
+    const credit: ArtistCreditView = {
+      name: artist.name,
+      instagramHandle: artist.instagramHandle || undefined,
+      spotifyUrl: artist.spotifyUrl || undefined,
+      tiktokUrl: artist.tiktokUrl || undefined,
+      pictureUrl: artist.pictureUrl || undefined,
+    };
+    setEditArtists((prev) => appendArtistCredit(prev, credit));
+    setEditArtist('');
+    setEditArtistPicture('');
+
+    if (wasEmpty) {
+      setEditHandle(artist.instagramHandle || '');
+      setEditSpotifyUrl(artist.spotifyUrl || '');
+      setEditTiktokUrl(artist.tiktokUrl || '');
+      if (artist.genre) setEditGenre(artist.genre);
+      setEditIsOriginal(artist.isOriginal);
+    } else {
+      if (!editHandle.trim() && artist.instagramHandle) setEditHandle(artist.instagramHandle);
+      if (!editSpotifyUrl.trim() && artist.spotifyUrl) setEditSpotifyUrl(artist.spotifyUrl);
+      if (!editTiktokUrl.trim() && artist.tiktokUrl) setEditTiktokUrl(artist.tiktokUrl);
+      if (!editGenre.trim() && artist.genre) setEditGenre(artist.genre);
     }
-    setEditIsOriginal(artist.isOriginal);
+  };
+
+  const handleAddManualEditArtist = () => {
+    const clean = editArtist.trim();
+    if (!clean) return;
+    setEditArtists((prev) =>
+      appendArtistCredit(prev, {
+        name: clean,
+        instagramHandle: editHandle.trim() || undefined,
+        spotifyUrl: editSpotifyUrl.trim() || undefined,
+        tiktokUrl: editTiktokUrl.trim() || undefined,
+      }),
+    );
+    setEditArtist('');
+    setEditArtistPicture('');
   };
 
   const handleUploadAndProcess = async (e: React.FormEvent) => {
@@ -601,6 +781,24 @@ export function ComposerPortalClient() {
       setFeedback({
         type: 'err',
         text: 'Selecione o arquivo de áudio (MP3, WAV, FLAC, M4A ou OGG) antes de enviar.',
+      });
+      return;
+    }
+
+    const effectiveUploadArtists = artistDisplay.trim()
+      ? appendArtistCredit(uploadArtists, {
+          name: artistDisplay.trim(),
+          instagramHandle: composerHandle.trim() || undefined,
+          spotifyUrl: uploadSpotifyUrl.trim() || undefined,
+          tiktokUrl: uploadTiktokUrl.trim() || undefined,
+          pictureUrl: uploadArtistPicture.trim() || undefined,
+        })
+      : uploadArtists;
+    const effectiveArtistDisplay = formatArtistsDisplayLocal(effectiveUploadArtists);
+    if (!effectiveArtistDisplay) {
+      setFeedback({
+        type: 'err',
+        text: 'Informe ou selecione ao menos 1 artista antes de enviar.',
       });
       return;
     }
@@ -620,7 +818,8 @@ export function ComposerPortalClient() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: title.trim(),
-          artistDisplay: artistDisplay.trim(),
+          artistDisplay: effectiveArtistDisplay,
+          artists: effectiveUploadArtists,
           composerHandle: composerHandle.trim(),
           genre: genre.trim(),
           language: uploadLanguage,
@@ -701,6 +900,8 @@ export function ComposerPortalClient() {
       await loadTracks();
       setSelectedId(procData.track.id);
       setTitle('');
+      setArtistDisplay('');
+      setUploadArtists([]);
       setRawLyricsText('');
       setSelectedFile(null);
       setInstrumentalFile(null);
@@ -756,13 +957,25 @@ export function ComposerPortalClient() {
     if (!selectedTrack) return;
     setFeedback(null);
     setSavingMetadata(true);
+    const effectiveEditArtists = editArtist.trim()
+      ? appendArtistCredit(editArtists, {
+          name: editArtist.trim(),
+          instagramHandle: editHandle.trim() || undefined,
+          spotifyUrl: editSpotifyUrl.trim() || undefined,
+          tiktokUrl: editTiktokUrl.trim() || undefined,
+          pictureUrl: editArtistPicture.trim() || undefined,
+        })
+      : editArtists;
+    const effectiveEditDisplay = formatArtistsDisplayLocal(effectiveEditArtists);
+
     try {
       const res = await fetch(`/api/v1/tracks/${encodeURIComponent(selectedTrack.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: editTitle.trim(),
-          artistDisplay: editArtist.trim(),
+          artistDisplay: effectiveEditDisplay || selectedTrack.artistDisplay,
+          artists: effectiveEditArtists.length > 0 ? effectiveEditArtists : undefined,
           composerHandle: editHandle.trim(),
           genre: editGenre.trim(),
           language: editLanguage,
@@ -929,6 +1142,16 @@ export function ComposerPortalClient() {
     if (!selectedTrack) return;
     setFeedback(null);
     setStartingDraftProcess(true);
+    const effectiveDraftArtists = editArtist.trim()
+      ? appendArtistCredit(editArtists, {
+          name: editArtist.trim(),
+          instagramHandle: editHandle.trim() || undefined,
+          spotifyUrl: editSpotifyUrl.trim() || undefined,
+          tiktokUrl: editTiktokUrl.trim() || undefined,
+        })
+      : editArtists;
+    const effectiveDraftDisplay = formatArtistsDisplayLocal(effectiveDraftArtists);
+
     try {
       const res = await fetch(
         `/api/v1/tracks/${encodeURIComponent(selectedTrack.id)}/process`,
@@ -938,7 +1161,7 @@ export function ComposerPortalClient() {
           body: JSON.stringify({
             rawLyricsText: draftLyricsInput,
             title: editTitle.trim() || selectedTrack.title,
-            artistDisplay: editArtist.trim() || selectedTrack.artistDisplay,
+            artistDisplay: effectiveDraftDisplay || selectedTrack.artistDisplay,
             composerHandle: editHandle.trim(),
             genre: editGenre.trim() || selectedTrack.genre,
             language: editLanguage,
@@ -1460,16 +1683,32 @@ export function ComposerPortalClient() {
               </div>
 
               <div>
-                <label
-                  htmlFor="edit-artist-input"
-                  className="mb-1.5 block text-[11px] font-bold text-zinc-300"
-                >
-                  Artista / Banda *
-                </label>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="edit-artist-input"
+                    className="text-[11px] font-bold text-zinc-300"
+                  >
+                    Artista(s) / Banda *
+                  </label>
+                  {editArtist.trim().length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={handleAddManualEditArtist}
+                      className="cursor-pointer rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                    >
+                      + Adicionar &ldquo;{editArtist.trim()}&rdquo;
+                    </button>
+                  )}
+                </div>
                 <ArtistPicker
                   compact
                   inputId="edit-artist-input"
-                  required
+                  required={editArtists.length === 0}
+                  placeholder={
+                    editArtists.length > 0
+                      ? 'Adicionar outro artista / feat...'
+                      : 'Ex.: Lil Peep, Lil Tracy, MORADA...'
+                  }
                   value={editArtist}
                   selectedPictureUrl={editArtistPicture}
                   onChange={(name) => {
@@ -1477,6 +1716,12 @@ export function ComposerPortalClient() {
                     setEditArtistPicture('');
                   }}
                   onSelectArtist={handleSelectEditArtist}
+                />
+                <SelectedArtistsChips
+                  artists={editArtists}
+                  onRemove={(idx) =>
+                    setEditArtists((prev) => prev.filter((_, i) => i !== idx))
+                  }
                 />
               </div>
 
@@ -1559,10 +1804,11 @@ export function ComposerPortalClient() {
                     onChange={(e) => setEditLanguage(e.target.value)}
                     className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
                   >
-                    <option value="auto">Automático (PT / EN / ES)</option>
-                    <option value="pt-BR">Português (PT-BR)</option>
-                    <option value="en-US">Inglês (EN)</option>
-                    <option value="es-ES">Espanhol (ES)</option>
+                    {LANGUAGE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -1681,16 +1927,32 @@ export function ComposerPortalClient() {
                     />
 
                     <div>
-                      <label
-                        htmlFor="draft-artist-input"
-                        className="mb-1.5 block text-[11px] font-bold text-zinc-300"
-                      >
-                        Artista / Banda *
-                      </label>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor="draft-artist-input"
+                          className="text-[11px] font-bold text-zinc-300"
+                        >
+                          Artista(s) / Banda *
+                        </label>
+                        {editArtist.trim().length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={handleAddManualEditArtist}
+                            className="cursor-pointer rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                          >
+                            + Adicionar &ldquo;{editArtist.trim()}&rdquo;
+                          </button>
+                        )}
+                      </div>
                       <ArtistPicker
                         compact
                         inputId="draft-artist-input"
-                        required
+                        required={editArtists.length === 0}
+                        placeholder={
+                          editArtists.length > 0
+                            ? 'Adicionar outro artista / feat...'
+                            : 'Ex.: Lil Peep, Lil Tracy, MORADA...'
+                        }
                         value={editArtist}
                         selectedPictureUrl={editArtistPicture}
                         onChange={(name) => {
@@ -1698,6 +1960,12 @@ export function ComposerPortalClient() {
                           setEditArtistPicture('');
                         }}
                         onSelectArtist={handleSelectEditArtist}
+                      />
+                      <SelectedArtistsChips
+                        artists={editArtists}
+                        onRemove={(idx) =>
+                          setEditArtists((prev) => prev.filter((_, i) => i !== idx))
+                        }
                       />
                     </div>
 
@@ -1763,10 +2031,11 @@ export function ComposerPortalClient() {
                           onChange={(e) => setEditLanguage(e.target.value)}
                           className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
                         >
-                          <option value="auto">Automático (PT / EN / ES)</option>
-                          <option value="pt-BR">Português (PT-BR)</option>
-                          <option value="en-US">Inglês (EN)</option>
-                          <option value="es-ES">Espanhol (ES)</option>
+                          {LANGUAGE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
                     </div>
@@ -1983,15 +2252,31 @@ export function ComposerPortalClient() {
                     </div>
 
                     <div>
-                      <label
-                        htmlFor="upload-artist-input"
-                        className="mb-1.5 block text-xs font-bold text-zinc-300"
-                      >
-                        Artista / Banda *
-                      </label>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor="upload-artist-input"
+                          className="text-xs font-bold text-zinc-300"
+                        >
+                          Artista(s) / Banda *
+                        </label>
+                        {artistDisplay.trim().length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={handleAddManualUploadArtist}
+                            className="cursor-pointer rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                          >
+                            + Adicionar &ldquo;{artistDisplay.trim()}&rdquo;
+                          </button>
+                        )}
+                      </div>
                       <ArtistPicker
                         inputId="upload-artist-input"
-                        required
+                        required={uploadArtists.length === 0}
+                        placeholder={
+                          uploadArtists.length > 0
+                            ? 'Adicionar outro artista / feat (opcional)...'
+                            : 'Ex.: Lil Peep, Lil Tracy, Bad Bunny, MORADA...'
+                        }
                         value={artistDisplay}
                         selectedPictureUrl={uploadArtistPicture}
                         onChange={(name) => {
@@ -1999,6 +2284,12 @@ export function ComposerPortalClient() {
                           setUploadArtistPicture('');
                         }}
                         onSelectArtist={handleSelectUploadArtist}
+                      />
+                      <SelectedArtistsChips
+                        artists={uploadArtists}
+                        onRemove={(idx) =>
+                          setUploadArtists((prev) => prev.filter((_, i) => i !== idx))
+                        }
                       />
                     </div>
 
@@ -2066,17 +2357,14 @@ export function ComposerPortalClient() {
                         <select
                           id="upload-language-select"
                           value={uploadLanguage}
-                          onChange={(e) =>
-                            setUploadLanguage(
-                              e.target.value as 'auto' | 'pt-BR' | 'en-US' | 'es-ES',
-                            )
-                          }
+                          onChange={(e) => setUploadLanguage(e.target.value)}
                           className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white focus:border-sky-400 focus:outline-none"
                         >
-                          <option value="auto">Detectar automaticamente (PT / EN / ES)</option>
-                          <option value="pt-BR">Português (PT-BR)</option>
-                          <option value="en-US">Inglês (EN)</option>
-                          <option value="es-ES">Espanhol (ES)</option>
+                          {LANGUAGE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
                     </div>

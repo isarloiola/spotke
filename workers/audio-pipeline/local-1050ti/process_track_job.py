@@ -480,16 +480,135 @@ def _extract_segment_mean_probs(aligned_segments: Sequence[Any]) -> list[float |
     return probs
 
 
-def _resolve_whisper_language(raw_lang: str | None) -> tuple[str | None, str]:
-    """Mapeia idioma selecionado ('auto', 'pt-BR', 'en-US', 'es-ES') para (codigo_whisper, bcp47_padrao)."""
+def _resolve_whisper_languages(raw_lang: str | None) -> tuple[list[str], str]:
+    """Mapeia idioma selecionado ('auto', 'pt-BR', 'en-US', 'es-ES', 'en+es', 'pt+en', 'pt+es', 'multi') para ([codigos_whisper], label_doc)."""
     clean = (raw_lang or "").strip().lower()
     if clean in ("en", "en-us", "en-gb", "english", "ingles", "inglês"):
-        return "en", "en-US"
+        return ["en"], "en-US"
     if clean in ("pt", "pt-br", "pt-pt", "portuguese", "portugues", "português"):
-        return "pt", "pt-BR"
+        return ["pt"], "pt-BR"
     if clean in ("es", "es-es", "es-419", "spanish", "espanhol"):
-        return "es", "es-ES"
-    return None, "pt-BR"
+        return ["es"], "es-ES"
+    if clean in ("en+es", "es+en", "en-es", "spanglish"):
+        return ["en", "es"], "en+es"
+    if clean in ("pt+en", "en+pt", "pt-en"):
+        return ["pt", "en"], "pt+en"
+    if clean in ("pt+es", "es+pt", "pt-es", "portunhol"):
+        return ["pt", "es"], "pt+es"
+    if clean in ("multi", "multilingue", "multilíngue", "bilingue", "bilíngue"):
+        return ["pt", "en", "es"], "multi"
+    return [], "pt-BR"
+
+
+def _resolve_whisper_language(raw_lang: str | None) -> tuple[str | None, str]:
+    """Compatibilidade legada: retorna (codigo_unico_ou_None, bcp47_padrao)."""
+    allowed, bcp47 = _resolve_whisper_languages(raw_lang)
+    return (allowed[0] if len(allowed) == 1 else None), bcp47
+
+
+_ES_STOPWORDS = frozenset({
+    "que", "quiero", "quieres", "quiere", "dime", "noche", "conmigo", "contigo",
+    "esta", "este", "esto", "esa", "ese", "por", "para", "como", "cuando", "donde",
+    "siempre", "nunca", "pero", "porque", "solo", "sin", "soy", "eres", "estoy",
+    "estas", "vamos", "mas", "yo", "tu", "mi", "mis", "tus", "sus", "los", "las",
+    "una", "uno", "unos", "unas", "el", "la", "y", "corazon", "todo", "nada", "bien",
+})
+
+_PT_STOPWORDS = frozenset({
+    "nao", "voce", "voces", "eu", "meu", "minha", "meus", "minhas", "seu", "sua",
+    "seus", "suas", "com", "pra", "pro", "mais", "muito", "agora", "hoje", "nosso",
+    "nossa", "tudo", "nada", "isso", "esse", "essa", "este", "esta", "sou", "vou",
+    "vai", "vem", "quero", "coracao", "aqui", "onde", "quando", "como", "porque",
+    "mas", "tambem", "sempre", "nunca", "entao", "depois", "antes", "eles", "elas",
+    "nos", "uma", "um", "os", "as", "da", "do", "das", "dos", "na", "no", "e",
+})
+
+_EN_STOPWORDS = frozenset({
+    "i", "you", "we", "they", "he", "she", "it", "my", "your", "our", "their",
+    "the", "a", "an", "and", "or", "but", "in", "on", "at", "to", "for", "of",
+    "with", "from", "is", "are", "am", "was", "were", "be", "been", "do", "dont",
+    "did", "can", "cant", "will", "wont", "have", "has", "had", "want", "know",
+    "love", "night", "tonight", "time", "back", "here", "there", "now", "all",
+    "me", "im", "youre", "its", "thats", "what", "when", "where", "why", "how",
+    "just", "like", "baby", "yeah", "oh", "got", "get", "go", "going", "need",
+})
+
+
+def _detect_line_language(line_text: str, candidate_langs: Sequence[str] = ("en", "es", "pt")) -> str:
+    """Identifica o idioma provável de um verso individual entre `candidate_langs`."""
+    candidates = list(candidate_langs) or ["en", "es", "pt"]
+    if len(candidates) == 1:
+        return candidates[0]
+
+    lowered = line_text.lower()
+    scores: dict[str, int] = {lang: 0 for lang in candidates}
+
+    if "es" in scores:
+        if any(ch in lowered for ch in ("ñ", "¿", "¡")):
+            scores["es"] += 5
+        if any(ch in lowered for ch in ("á", "é", "í", "ó", "ú")):
+            scores["es"] += 1
+    if "pt" in scores:
+        if any(ch in lowered for ch in ("ç", "ã", "õ", "ê", "ô", "â")):
+            scores["pt"] += 5
+
+    ascii_tokens = re.findall(r"[a-z]+", lowered.replace("'", "").replace("’", ""))
+    import unicodedata
+    norm_tokens = [
+        "".join(
+            ch for ch in unicodedata.normalize("NFD", tok)
+            if unicodedata.category(ch) != "Mn"
+        )
+        for tok in re.findall(r"[^\W\d_]+", lowered.replace("'", "").replace("’", ""), flags=re.UNICODE)
+    ]
+    tokens = norm_tokens or ascii_tokens
+
+    for tok in tokens:
+        if "en" in scores and tok in _EN_STOPWORDS:
+            scores["en"] += 2
+        if "es" in scores and tok in _ES_STOPWORDS:
+            scores["es"] += 2
+        if "pt" in scores and tok in _PT_STOPWORDS:
+            scores["pt"] += 2
+
+    best_lang = candidates[0]
+    best_score = scores.get(best_lang, -1)
+    for lang in candidates[1:]:
+        if scores.get(lang, 0) > best_score:
+            best_score = scores[lang]
+            best_lang = lang
+    return best_lang
+
+
+def _detect_dominant_language(lines: Sequence[str], candidate_langs: Sequence[str]) -> str:
+    candidates = list(candidate_langs) or ["pt"]
+    if len(candidates) == 1:
+        return candidates[0]
+    counts: dict[str, int] = {lang: 0 for lang in candidates}
+    for line in lines:
+        detected = _detect_line_language(line, candidates)
+        counts[detected] = counts.get(detected, 0) + 1
+    return max(candidates, key=lambda lang: counts.get(lang, 0))
+
+
+def _build_bilingual_prompt(lines: Sequence[str], candidate_langs: Sequence[str]) -> str | None:
+    candidates = list(candidate_langs)
+    if len(candidates) < 2:
+        return None
+    samples_by_lang: dict[str, list[str]] = {lang: [] for lang in candidates}
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        lang = _detect_line_language(line, candidates)
+        bucket = samples_by_lang.get(lang)
+        if bucket is not None and len(bucket) < 2:
+            bucket.append(line)
+    parts: list[str] = []
+    for lang in candidates:
+        parts.extend(samples_by_lang.get(lang, []))
+    joined = " / ".join(parts).strip()
+    return joined[:180] if joined else None
 
 
 def _whisper_code_to_bcp47(code: str | None, fallback: str) -> str:
@@ -519,13 +638,29 @@ def _run_forced_alignment_whisper(
     if not raw_lines:
         raw_lines = ["Instrumental"]
 
-    whisper_lang, default_bcp47 = _resolve_whisper_language(language)
+    allowed_langs, default_bcp47 = _resolve_whisper_languages(language)
+    is_multilingual_mix = len(allowed_langs) >= 2
+    dominant_lang = (
+        _detect_dominant_language(raw_lines, allowed_langs)
+        if allowed_langs
+        else None
+    )
+    bilingual_prompt = (
+        _build_bilingual_prompt(raw_lines, allowed_langs)
+        if is_multilingual_mix
+        else None
+    )
+    whisper_lang = dominant_lang if len(allowed_langs) >= 1 else None
 
     _write_status(
         status_file,
         "aligning",
         88,
-        "Ouvindo vocal separado para verificar aderencia da letra (Whisper ASR + VAD)...",
+        (
+            f"Ouvindo vocal bilíngue ({default_bcp47}) para alinhar letra (Whisper ASR + VAD)..."
+            if is_multilingual_mix
+            else "Ouvindo vocal separado para verificar aderencia da letra (Whisper ASR + VAD)..."
+        ),
         used_gpu=used_gpu,
     )
 
@@ -542,19 +677,31 @@ def _run_forced_alignment_whisper(
         doc_language = default_bcp47
 
         def run_with_model(loaded_model: Any) -> tuple[Any, dict[str, Any], Any, str, str]:
+            transcribe_kwargs: dict[str, Any] = {
+                "language": whisper_lang,
+                "vad": True,
+                "word_timestamps": True,
+                "regroup": False,
+            }
+            if is_multilingual_mix:
+                transcribe_kwargs["condition_on_previous_text"] = False
+                if bilingual_prompt:
+                    transcribe_kwargs["initial_prompt"] = bilingual_prompt
+
             asr_res = loaded_model.transcribe(
                 str(vocals_path),
-                language=whisper_lang,
-                vad=True,
-                word_timestamps=True,
-                regroup=False,
+                **transcribe_kwargs,
             )
             resolved_lang = (
                 whisper_lang
                 or (getattr(asr_res, "language", None) or "").strip().lower()
                 or "pt"
             )
-            resolved_bcp47 = _whisper_code_to_bcp47(resolved_lang, default_bcp47)
+            resolved_bcp47 = (
+                default_bcp47
+                if is_multilingual_mix
+                else _whisper_code_to_bcp47(resolved_lang, default_bcp47)
+            )
             asr_words = extract_asr_words(getattr(asr_res, "segments", []) or [])
             rec = reconcile_lyrics_with_asr(raw_lines, asr_words, duration_ms)
 
@@ -576,7 +723,11 @@ def _run_forced_alignment_whisper(
             )
             return asr_res, rec, al_res, resolved_lang, resolved_bcp47
 
-        def make_repair_fn(loaded_model: Any, align_lang: str):
+        def make_repair_fn(
+            loaded_model: Any,
+            align_lang: str,
+            candidate_langs: Sequence[str] = (),
+        ):
             try:
                 import librosa
 
@@ -596,10 +747,15 @@ def _run_forced_alignment_whisper(
                 if e_idx - s_idx < int(0.4 * sr):
                     return None
                 clip = voc_16k[s_idx:e_idx]
+                line_lang = (
+                    _detect_line_language(line_text, candidate_langs)
+                    if len(candidate_langs) >= 2
+                    else align_lang
+                )
                 local_res = loaded_model.align(
                     clip,
                     line_text,
-                    language=align_lang,
+                    language=line_lang,
                     original_split=True,
                     vad=False,
                 )
@@ -666,7 +822,7 @@ def _run_forced_alignment_whisper(
                     "Verificando e auto-corrigindo versos divergentes...",
                     used_gpu=used_gpu,
                 )
-                repair_fn = make_repair_fn(model, detected_whisper_lang)
+                repair_fn = make_repair_fn(model, detected_whisper_lang, allowed_langs)
                 verified_doc, sync_report = verify_and_repair_lyrics(
                     initial_doc,
                     reconciled["lineAnchors"],

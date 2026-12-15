@@ -76,11 +76,53 @@ export interface TrackContractRecord {
   signedAt: string;
 }
 
+export interface TrackArtistCredit {
+  name: string;
+  instagramHandle?: string;
+  spotifyUrl?: string;
+  tiktokUrl?: string;
+  pictureUrl?: string;
+}
+
+export function formatArtistsDisplay(artists: readonly TrackArtistCredit[]): string {
+  const names = artists.map((a) => a.name.trim()).filter(Boolean);
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0]!;
+  if (names.length === 2) return `${names[0]} & ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} & ${names[names.length - 1]}`;
+}
+
+function normalizeArtistCredits(
+  artists?: readonly TrackArtistCredit[],
+): TrackArtistCredit[] {
+  if (!artists || artists.length === 0) return [];
+  const seen = new Set<string>();
+  const out: TrackArtistCredit[] = [];
+  for (const item of artists) {
+    const cleanName = item?.name?.trim();
+    if (!cleanName) continue;
+    const normKey = normalizeSearchText(cleanName);
+    if (!normKey || seen.has(normKey)) continue;
+    seen.add(normKey);
+    out.push({
+      name: cleanName,
+      instagramHandle: item.instagramHandle
+        ? normalizeInstagramHandle(item.instagramHandle) || undefined
+        : undefined,
+      spotifyUrl: item.spotifyUrl?.trim() || undefined,
+      tiktokUrl: item.tiktokUrl?.trim() || undefined,
+      pictureUrl: item.pictureUrl?.trim() || undefined,
+    });
+  }
+  return out;
+}
+
 export interface ComposerTrackRecord {
   id: string;
   ownerId: string;
   title: string;
   artistDisplay: string;
+  artists?: TrackArtistCredit[];
   composerHandle: string;
   genre: string;
   language: string;
@@ -661,6 +703,7 @@ export class ComposerPortalService {
       spotify?: string | null;
       tiktok?: string | null;
     },
+    artists?: TrackArtistCredit[],
   ) {
     const trackId = randomUUID();
     const safeName = input.uploadFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -681,26 +724,50 @@ export class ComposerPortalService {
       });
     }
 
-    const normalizedHandle = normalizeInstagramHandle(composerHandle);
-    const spotify = socialLinks?.spotify?.trim() || undefined;
-    const tiktok = socialLinks?.tiktok?.trim() || undefined;
+    const normalizedArtists = normalizeArtistCredits(artists);
+    const effectiveArtistDisplay =
+      normalizedArtists.length > 0
+        ? formatArtistsDisplay(normalizedArtists)
+        : input.artistDisplay.trim();
+    const primaryHandle = normalizedArtists.find((a) => a.instagramHandle)?.instagramHandle ?? '';
+    const primarySpotify = normalizedArtists.find((a) => a.spotifyUrl)?.spotifyUrl;
+    const primaryTiktok = normalizedArtists.find((a) => a.tiktokUrl)?.tiktokUrl;
+
+    const normalizedHandle = normalizeInstagramHandle(composerHandle || primaryHandle);
+    const spotify = socialLinks?.spotify?.trim() || primarySpotify || undefined;
+    const tiktok = socialLinks?.tiktok?.trim() || primaryTiktok || undefined;
     const instagram = normalizedHandle
       ? `https://instagram.com/${normalizedHandle.replace(/^@/, '')}`
       : undefined;
 
-    if (input.artistDisplay.trim().length >= 2) {
-      try {
-        getArtistDirectoryService().upsertArtist({
-          name: input.artistDisplay,
+    try {
+      const directory = getArtistDirectoryService();
+      if (normalizedArtists.length > 0) {
+        for (const artist of normalizedArtists) {
+          if (artist.name.length >= 2) {
+            directory.upsertArtist({
+              name: artist.name,
+              instagramHandle: artist.instagramHandle ?? '',
+              spotifyUrl: artist.spotifyUrl ?? '',
+              tiktokUrl: artist.tiktokUrl ?? '',
+              pictureUrl: artist.pictureUrl ?? '',
+              genre: input.genre,
+              isOriginal: input.isOriginal ?? true,
+            });
+          }
+        }
+      } else if (effectiveArtistDisplay.length >= 2) {
+        directory.upsertArtist({
+          name: effectiveArtistDisplay,
           instagramHandle: normalizedHandle,
           spotifyUrl: spotify ?? '',
           tiktokUrl: tiktok ?? '',
           genre: input.genre,
           isOriginal: input.isOriginal ?? true,
         });
-      } catch {
-        // Não bloqueia criação do rascunho caso o diretório local falhe
       }
+    } catch {
+      // Não bloqueia criação do rascunho caso o diretório local falhe
     }
 
     const nowIso = new Date().toISOString();
@@ -708,7 +775,20 @@ export class ComposerPortalService {
       id: trackId,
       ownerId,
       title: input.title,
-      artistDisplay: input.artistDisplay,
+      artistDisplay: effectiveArtistDisplay,
+      artists:
+        normalizedArtists.length > 0
+          ? normalizedArtists
+          : effectiveArtistDisplay
+            ? [
+                {
+                  name: effectiveArtistDisplay,
+                  instagramHandle: normalizedHandle || undefined,
+                  spotifyUrl: spotify,
+                  tiktokUrl: tiktok,
+                },
+              ]
+            : undefined,
       composerHandle: normalizedHandle,
       genre: input.genre,
       language: language.trim() || 'auto',
@@ -1238,6 +1318,7 @@ export class ComposerPortalService {
     patch: {
       title?: string;
       artistDisplay?: string;
+      artists?: TrackArtistCredit[];
       composerHandle?: string;
       genre?: string;
       language?: string;
@@ -1259,7 +1340,14 @@ export class ComposerPortalService {
     if (typeof patch.title === 'string' && patch.title.trim()) {
       track.title = patch.title.trim();
     }
-    if (typeof patch.artistDisplay === 'string' && patch.artistDisplay.trim()) {
+    const normalizedArtists = patch.artists ? normalizeArtistCredits(patch.artists) : null;
+    if (normalizedArtists && normalizedArtists.length > 0) {
+      track.artists = normalizedArtists;
+      track.artistDisplay =
+        typeof patch.artistDisplay === 'string' && patch.artistDisplay.trim()
+          ? patch.artistDisplay.trim()
+          : formatArtistsDisplay(normalizedArtists);
+    } else if (typeof patch.artistDisplay === 'string' && patch.artistDisplay.trim()) {
       track.artistDisplay = patch.artistDisplay.trim();
     }
     if (typeof patch.composerHandle === 'string') {
@@ -1294,9 +1382,24 @@ export class ComposerPortalService {
     track.socialLinks = nextLinks;
     track.updatedAt = new Date().toISOString();
 
-    if (track.artistDisplay.trim().length >= 2) {
-      try {
-        getArtistDirectoryService().upsertArtist({
+    try {
+      const directory = getArtistDirectoryService();
+      if (normalizedArtists && normalizedArtists.length > 0) {
+        for (const artist of normalizedArtists) {
+          if (artist.name.length >= 2) {
+            directory.upsertArtist({
+              name: artist.name,
+              instagramHandle: artist.instagramHandle ?? '',
+              spotifyUrl: artist.spotifyUrl ?? '',
+              tiktokUrl: artist.tiktokUrl ?? '',
+              pictureUrl: artist.pictureUrl ?? '',
+              genre: track.genre,
+              isOriginal: track.isOriginal,
+            });
+          }
+        }
+      } else if (track.artistDisplay.trim().length >= 2) {
+        directory.upsertArtist({
           name: track.artistDisplay,
           instagramHandle: track.composerHandle,
           spotifyUrl: nextLinks.spotify ?? '',
@@ -1304,9 +1407,9 @@ export class ComposerPortalService {
           genre: track.genre,
           isOriginal: track.isOriginal,
         });
-      } catch {
-        // Não bloqueia edição da faixa se gravação em disco falhar
       }
+    } catch {
+      // Não bloqueia edição da faixa se gravação em disco falhar
     }
 
     if (track.status === 'published' && track.lyrics) {
