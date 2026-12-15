@@ -2,7 +2,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { createSpotkePackage, lyricsDocumentSchema, trackOriginSchema } from '@spotke/shared';
+import {
+  createSpotkePackage,
+  lyricsDocumentSchema,
+  trackOriginSchema,
+} from '../packages/shared/dist/index.js';
 
 function parseArgs(argv) {
   const args = {
@@ -69,7 +73,7 @@ async function main() {
     process.exit(1);
   }
 
-  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  const state = JSON.parse(readFileSync(statePath, 'utf8').replace(/^\uFEFF/, ''));
   const bars = [
     {
       id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',

@@ -67,7 +67,7 @@ export function loadStudioStateFromFile(filePath: string): PersistedStudioState 
   }
 
   try {
-    const raw = readFileSync(filePath, 'utf8');
+    const raw = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
     const parsed = JSON.parse(raw) as Partial<PersistedStudioState>;
     if (!parsed || typeof parsed !== 'object') {
       return createEmptyStudioState();

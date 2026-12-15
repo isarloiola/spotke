@@ -291,6 +291,29 @@ erDiagram
 | `royalty_bar_pools` | Apuração isolada de cada bar no mês: `id`, `cycle_id`, `bar_id`, `net_revenue_cents`, `pool_rate_bps`, `pool_total_cents`, `valid_plays_count` | `UNIQUE(cycle_id, bar_id)` |
 | `ledger_entries` | Extrato financeiro imutável de compositores: `id`, `profile_id`, `entry_type` (`royalty_credit`/`adjustment`/`payout_debit`), `amount_cents`, `royalty_bar_pool_id`, `payout_request_id`, `available_at`, `created_at` | Append-only; `CHECK (amount_cents <> 0)` |
 | `payout_requests` | Solicitações de saque via Pix: `id`, `profile_id`, `amount_cents`, `status` (`requested`/`processing`/`paid`/`failed`), `asaas_transfer_id`, `requested_at`, `paid_at` | Índice `(profile_id, status)` |
+| `track_tombstones` | Registro de faixas removidas para propagação de exclusão em pacotes delta `.spotke`: `track_id` (PK), `track_version`, `reason`, `removed_at` | PK `track_id` |
+| `catalog_exports` | Histórico das exportações `.spotke` por bar (`id` = `packageId`, `target_bar_id`, `catalog_version`, `mode`, `included_tracks`, `tombstone_track_ids`, `file_size_bytes`) | Índice `(target_bar_id, catalog_version)` |
+
+---
+
+## 6.1 Modelo Local-First e Formato de Pacote `.spotke` (v1)
+
+O Spotkê opera sem servidor obrigatório na execução ao vivo dos bares por meio de pacotes fechados `.spotke`:
+
+- **Conteúdo do ZIP (`.spotke`):**
+  - `manifest.json` (`formatVersion: 1`, `packageId`, `catalogVersion`, `mode: full|delta|backup`, `targetBarId`, `licenseNotice`, `tracks[]`)
+  - `tracks/<trackId>/instrumental.m4a` (obrigatório, empacotado com `level: 0`)
+  - `tracks/<trackId>/guide-vocal.m4a` (opcional; `DualStemKaraokeEngine` toca apenas instrumental quando ausente)
+  - `tracks/<trackId>/lyrics.json` (validado contra `lyricsDocumentSchema`, `level: 6`)
+  - `tracks/<trackId>/cover.jpg` (opcional)
+- **Origem/autorização obrigatória na exportação:** toda faixa ativa em `manifest.json` exige registro de quem enviou (`uploadedBy`), natureza dos direitos (`artist_owner` ou `bar_repertoire`) e `authorizedAt`, além de status `published`.
+- **Integridade isomórfica (Node + Browser + HTTP LAN):** todos os arquivos têm `sizeBytes` e `sha256` validados por WebCrypto com fallback síncrono FIPS 180-4 em TypeScript puro (`packages/shared/src/package/sha256.ts`).
+- **Importação transacional no Player (`apps/player/src/storage/package-manager.ts`):**
+  1. Descompacta e valida `manifest.json`, `formatVersion`, ausência de *path traversal*, schema `lyrics.json` e todos os SHA-256 **em memória antes de gravar**.
+  2. Grava mídias novas no OPFS/IndexedDB em revisão isolada (`<packageId>_v<trackVersion>`), nunca sobrescrevendo arquivos em uso; rollback automático do *staging* em caso de erro.
+  3. Comita catálogo, fila (removendo itens de faixas excluídas por tombstone) e estado do player em uma única transação `readwrite` do IndexedDB.
+  4. Limpa revisões substituídas e mídias de tombstones somente após o commit.
+  5. **Backup offline:** `exportLocalLibraryBackup` reempacota o acervo local (OPFS/IndexedDB) em um novo `.spotke` (`mode: 'backup'`).
 
 ---
 

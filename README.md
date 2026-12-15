@@ -24,28 +24,48 @@ spotke/
 └── README.md                 # Visão geral e guia de colaboração
 ```
 
-## Estado atual e próximo passo (dez/2026)
+## Estado atual e modelo local-first (dez/2026)
 
-- O protótipo já roda: `typecheck`, `lint`, `build` (web + player) e os
-  testes passaram na revisão de 12/12/2026. Ainda **não** é produção:
-  faltam persistência real no lugar dos dados em memória, autenticação de
-  compositor sem IDs de demonstração e ingestão sem fallback simulado.
-- A direção do catálogo é **músicas existentes**: o usuário entra com
-  MP3/WAV/FLAC e a IA separa voz x instrumental e sincroniza a letra.
-  Não gerar músicas novas com IA.
-- A separação em massa roda localmente na GTX 1050 Ti do Isar (Pascal,
-  4 GB), com o kit em
-  [`workers/audio-pipeline/local-1050ti/`](workers/audio-pipeline/local-1050ti/README.md):
-  MDX-Net Inst HQ 3, versões fixadas da linha CUDA 12.1, segment 256,
-  batch 1. **Não atualizar** PyTorch/ONNX Runtime para versões novas
-  (cu128+/CUDA 13), porque elas abandonaram Pascal e a GPU para de ser
-  usada.
-- Teste já feito: “Tudo Sobre Você / Morada” (8min27) separada com esse
-  modelo em CPU em 15min24. Falta validar na 1050 Ti: rodar 1 música
-  curta, confirmar `CUDAExecutionProvider` no
-  `audio-separator --env_info` e só depois deixar o lote rodando.
-- Etapa seguinte do pipeline: letra sincronizada sobre o vocal separado
-  (Whisper/WhisperX), gerando `lyrics.json` no formato do player.
+- **Operação 100% offline-first com pacotes `.spotke`:** o processamento e a curadoria rodam localmente no PC (GTX 1050 Ti + Estúdio Web em `/compositor`), geram um pacote fechado `.spotke` (ZIP com `manifest.json`, áudios `.m4a`, `lyrics.json`, `cover.jpg` opcional, digests SHA-256 e tombstones) que é levado por pen drive ou download e importado direto no `Player do Bar` (`apps/player`) sem depender de internet nem servidor na hora do show.
+- **Direção e regras do catálogo:** músicas **existentes** fornecidas pelo artista dono da obra ou repertório autorizado do bar (MP3/WAV/FLAC) com origem/autorização registrada. Não usar YouTube nem músicas geradas por IA.
+- **Pipeline local GPU (GTX 1050 Ti):** kit em [`workers/audio-pipeline/local-1050ti/`](workers/audio-pipeline/local-1050ti/README.md) com versões fixadas da linha CUDA 12.1 (`torch==2.4.1+cu121`, `onnxruntime-gpu==1.19.2`, `audio-separator[gpu]==0.30.0`, Python 3.11). **Não atualizar** para CUDA 13 / cu128+, pois abandonaram Pascal.
+- **Persistência local em disco:** o estúdio salva faixas, origens, tombstones e histórico de exportações por bar em `data/studio-state.json` e mídias em `data/media/` (ambos ignorados pelo Git, assim como `*.spotke` e `exports/`).
+
+## Como Exportar, Importar e Restaurar Backup (`.spotke`)
+
+### 1. Exportar pacotes no seu PC (`apps/web` ou CLI)
+
+Somente faixas **publicadas**, com **origem/autorização registrada** (artista dono da obra ou repertório do bar) e `instrumental.m4a` em disco entram no pacote.
+
+**Pela interface web (`/pacotes`):**
+1. Suba os servidores locais (`pnpm dev`) e acesse `http://localhost:3000/pacotes` (ou pelo botão **Exportar .spotke →** no Portal do Compositor / Painel do Bar).
+2. Escolha o **bar de destino** (ou *Pacote de Demonstração*).
+3. Selecione **Pacote Completo** (primeira instalação ou pacote avulso) ou **Pacote Delta** (inclui somente faixas novas, atualizadas e tombstones de músicas removidas desde a última exportação daquele bar).
+4. Clique em **Gerar e Baixar .spotke** e confira o tamanho final e o resumo gerado.
+
+**Pela linha de comando (CLI):**
+```powershell
+# Pacote completo de demonstração
+pnpm package:export --demo --mode full --out .\exports\demo.spotke
+
+# Pacote delta apenas com alterações para o bar-piloto
+pnpm package:export --bar bar-piloto --mode delta --out .\exports\bar-piloto-delta.spotke
+```
+
+### 2. Importar no Player do Bar (100% offline)
+
+1. Abra o `Player do Bar` (`http://localhost:5173` ou build PWA instalado na TV Box/Mini PC do bar).
+2. Pressione a tecla **`O`** (ou clique no ícone **⚙** no canto superior direito) para abrir os **Bastidores da TV**.
+3. Na seção **Pacotes Offline (.spotke)**, clique em **Importar pacote** e selecione o arquivo `.spotke` do pen drive/pasta local.
+4. O player valida `formatVersion`, estrutura do `manifest.json`, `lyrics.json` e o **SHA-256 de todos os arquivos** antes de alterar o catálogo:
+   - Se **1 byte** estiver corrompido ou a versão for incompatível, o pacote inteiro é recusado e a biblioteca atual continua tocando normalmente.
+   - Se passar, a gravação ocorre de forma transacional e idempotente (versão maior atualiza; versão igual ou menor é ignorada sem duplicar; tombstones removem a faixa e seus arquivos locais).
+   - Ao final, aparece o resumo: `X novas, Y atualizadas, Z removidas, W ignoradas`.
+
+### 3. Exportar e restaurar backup em outra máquina
+
+1. Nos **Bastidores da TV** (`O`) do player antigo, clique em **Exportar backup** na seção **Pacotes Offline (.spotke)**. Será baixado um arquivo completo `spotke-backup-<bar>-v<N>.spotke` com toda a biblioteca local.
+2. Na máquina nova, abra o `Player do Bar`, pressione **`O`** → **Importar pacote** e selecione o arquivo `.spotke` de backup para restaurar todas as faixas, letras e stems offline.
 
 ## Como Trabalhar em Dupla (Git + Antigravity)
 
