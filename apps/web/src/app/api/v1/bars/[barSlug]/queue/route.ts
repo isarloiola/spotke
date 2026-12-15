@@ -2,6 +2,7 @@ import { cookies } from 'next/headers';
 import { enqueueTrackInputSchema } from '@spotke/shared';
 import { getUserAuthService, USER_SESSION_COOKIE_NAME } from '@/lib/auth-service';
 import { DomainError, getBarOperationsService } from '@/lib/bar-service';
+import { getComposerPortalService } from '@/lib/composer-service';
 import {
   createSignedGuestToken,
   GUEST_SESSION_COOKIE_NAME,
@@ -36,6 +37,7 @@ export async function GET(
       ? `user:${user.id}`
       : verifySignedGuestToken(cookieStore.get(GUEST_SESSION_COOKIE_NAME)?.value);
 
+    getComposerPortalService();
     const service = getBarOperationsService();
     const snapshot = service.getQueueSnapshot(barSlug, guestId ?? undefined);
     return jsonOk(snapshot);
@@ -95,6 +97,7 @@ export async function POST(
       }
     }
 
+    getComposerPortalService();
     const service = getBarOperationsService();
     const item = await service.enqueueFromMesa(barSlug, guestId, input);
     const response = jsonCreated({ item, guestSessionId: guestId });

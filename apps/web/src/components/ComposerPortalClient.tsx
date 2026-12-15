@@ -237,7 +237,9 @@ export function ComposerPortalClient() {
   const prevSelectedTrackIdRef = useRef<string | null>(null);
 
   // Estado de splits, origem/autorização & contrato digital
-  const [splits, setSplits] = useState<SplitRow[]>([{ recipient: '', percentage: 100 }]);
+  const [splits, setSplits] = useState<SplitRow[]>([
+    { recipient: `${DEFAULT_ADMIN_PROFILE.handle}@spotke.local`, percentage: 100 },
+  ]);
   const [publishRightsSource, setPublishRightsSource] = useState<'artist_owner' | 'bar_repertoire'>(
     'artist_owner',
   );
@@ -246,6 +248,8 @@ export function ComposerPortalClient() {
   const [ecadAffiliated, setEcadAffiliated] = useState(false);
   const [oneStopConfirmed, setOneStopConfirmed] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
+  const [quickPublishingId, setQuickPublishingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingTrackId, setDeletingTrackId] = useState<string | null>(null);
 
@@ -1017,6 +1021,61 @@ export function ComposerPortalClient() {
     }
   };
 
+  const handleSyncCatalog = async (trackId?: string) => {
+    setFeedback(null);
+    if (trackId) {
+      setQuickPublishingId(trackId);
+    } else {
+      setSyncingCatalog(true);
+    }
+
+    try {
+      const res = await fetch('/api/v1/tracks/sync-catalog', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trackId,
+          adminHandle: DEFAULT_ADMIN_PROFILE.handle,
+        }),
+      });
+      const data = (await res.json()) as {
+        publishedCount?: number;
+        syncedCount?: number;
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: data.error?.message ?? 'Erro ao sincronizar músicas com o cardápio.',
+        });
+        return;
+      }
+
+      await loadTracks();
+      if (trackId) {
+        setFeedback({
+          type: 'ok',
+          text: 'Música publicada e sincronizada com o cardápio (/m/bar-piloto) em tempo real!',
+        });
+      } else {
+        setFeedback({
+          type: 'ok',
+          text: `Cardápio sincronizado! ${data.syncedCount ?? 0} música(s) ativa(s) no bar (${data.publishedCount ?? 0} publicada(s) agora).`,
+        });
+      }
+    } catch {
+      setFeedback({ type: 'err', text: 'Falha de comunicação ao sincronizar cardápio.' });
+    } finally {
+      setSyncingCatalog(false);
+      setQuickPublishingId(null);
+    }
+  };
+
+  const readyToPublishCount = useMemo(
+    () => tracks.filter((t) => t.status === 'ready_for_review' && Boolean(t.lyrics)).length,
+    [tracks],
+  );
+
   const activeTrackSummary = selectedTrack && (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 px-4 py-3">
       <div className="min-w-0">
@@ -1039,17 +1098,31 @@ export function ComposerPortalClient() {
         </p>
       </div>
 
-      <button
-        type="button"
-        onClick={() => setShowMetadataEditor((v) => !v)}
-        className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
-          showMetadataEditor
-            ? 'border-amber-500 bg-amber-500/20 text-amber-200'
-            : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-amber-500/60'
-        }`}
-      >
-        {showMetadataEditor ? 'Fechar edição de artista' : 'Editar artista / dados'}
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        {selectedTrack.status === 'ready_for_review' && selectedTrack.lyrics && (
+          <button
+            type="button"
+            disabled={quickPublishingId === selectedTrack.id}
+            onClick={() => void handleSyncCatalog(selectedTrack.id)}
+            className="cursor-pointer rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+          >
+            {quickPublishingId === selectedTrack.id
+              ? 'Publicando...'
+              : 'Publicar no Cardápio'}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setShowMetadataEditor((v) => !v)}
+          className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+            showMetadataEditor
+              ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+              : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-amber-500/60'
+          }`}
+        >
+          {showMetadataEditor ? 'Fechar edição de artista' : 'Editar artista / dados'}
+        </button>
+      </div>
     </div>
   );
 
@@ -1085,6 +1158,30 @@ export function ComposerPortalClient() {
           >
             + Nova Música
           </button>
+          <button
+            type="button"
+            disabled={syncingCatalog || tracks.length === 0}
+            onClick={() => void handleSyncCatalog()}
+            className={`cursor-pointer rounded-xl px-4 py-2 text-xs font-extrabold transition disabled:opacity-50 ${
+              readyToPublishCount > 0
+                ? 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
+                : 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+            }`}
+          >
+            {syncingCatalog
+              ? 'Sincronizando...'
+              : readyToPublishCount > 0
+                ? `Sincronizar Cardápio (${readyToPublishCount})`
+                : 'Sincronizar Cardápio'}
+          </button>
+          <a
+            href="/m/bar-piloto"
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-bold text-amber-300 transition hover:border-amber-500"
+          >
+            Ver Cardápio ↗
+          </a>
           <Link
             href="/pacotes"
             className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 transition hover:bg-amber-500/25"
@@ -1254,35 +1351,51 @@ export function ComposerPortalClient() {
                       )}
                     </button>
 
-                    <div className="mt-3 flex items-center justify-end gap-2 border-t border-zinc-800/80 pt-2">
-                      {confirmDeleteId === track.id ? (
-                        <>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-2">
+                      <div>
+                        {track.status === 'ready_for_review' && track.lyrics && (
                           <button
                             type="button"
-                            disabled={deletingTrackId === track.id}
-                            onClick={() => void handleDeleteTrack(track)}
-                            className="cursor-pointer rounded-lg bg-rose-500 px-2.5 py-1 text-[11px] font-extrabold text-white transition hover:bg-rose-400 disabled:opacity-50"
+                            disabled={quickPublishingId === track.id}
+                            onClick={() => void handleSyncCatalog(track.id)}
+                            className="cursor-pointer rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
                           >
-                            {deletingTrackId === track.id ? 'Excluindo...' : 'Confirmar exclusão'}
+                            {quickPublishingId === track.id
+                              ? 'Publicando...'
+                              : 'Publicar no Cardápio'}
                           </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {confirmDeleteId === track.id ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={deletingTrackId === track.id}
+                              onClick={() => void handleDeleteTrack(track)}
+                              className="cursor-pointer rounded-lg bg-rose-500 px-2.5 py-1 text-[11px] font-extrabold text-white transition hover:bg-rose-400 disabled:opacity-50"
+                            >
+                              {deletingTrackId === track.id ? 'Excluindo...' : 'Confirmar exclusão'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingTrackId === track.id}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                            >
+                              Cancelar
+                            </button>
+                          </>
+                        ) : (
                           <button
                             type="button"
-                            disabled={deletingTrackId === track.id}
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="cursor-pointer rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                            onClick={() => setConfirmDeleteId(track.id)}
+                            className="cursor-pointer text-[11px] font-bold text-rose-400 hover:text-rose-300"
                           >
-                            Cancelar
+                            Excluir
                           </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(track.id)}
-                          className="cursor-pointer text-[11px] font-bold text-rose-400 hover:text-rose-300"
-                        >
-                          Excluir
-                        </button>
-                      )}
+                        )}
+                      </div>
                     </div>
                   </div>
                 );

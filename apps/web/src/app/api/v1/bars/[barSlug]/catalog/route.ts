@@ -1,5 +1,6 @@
 import { catalogSearchQuerySchema } from '@spotke/shared';
 import { getBarOperationsService } from '@/lib/bar-service';
+import { getComposerPortalService } from '@/lib/composer-service';
 import { handleApiError, jsonOk } from '@/lib/http';
 import {
   getClientRateLimitKey,
@@ -31,11 +32,13 @@ export async function GET(
       offset: url.searchParams.get('offset') ?? undefined,
     });
 
+    // Garante hidratação do catálogo salvo em disco antes de responder em cold-start
+    getComposerPortalService();
     const service = getBarOperationsService();
     const result = await service.searchCatalog(barSlug, query);
     return jsonOk(result, {
       headers: {
-        'Cache-Control': 'public, max-age=15, stale-while-revalidate=60',
+        'Cache-Control': 'no-store',
       },
     });
   } catch (err) {

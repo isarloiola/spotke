@@ -127,7 +127,9 @@ export function MesaClient({ barSlug, initialTable = '' }: MesaClientProps) {
       const params = new URLSearchParams();
       if (q.trim()) params.set('q', q.trim());
       if (originals) params.set('onlyOriginals', 'true');
-      const res = await fetch(`/api/v1/bars/${encodeURIComponent(barSlug)}/catalog?${params}`);
+      const res = await fetch(`/api/v1/bars/${encodeURIComponent(barSlug)}/catalog?${params}`, {
+        cache: 'no-store',
+      });
       if (res.ok) {
         const data = (await res.json()) as { items: CatalogItem[] };
         setCatalog(data.items);

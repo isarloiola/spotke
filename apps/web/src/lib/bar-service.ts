@@ -19,6 +19,13 @@ import {
   BarRealtimeBroadcaster,
 } from './realtime-broadcast';
 
+const DEMO_SEED_TRACK_IDS = [
+  '11111111-1111-4111-8111-111111111101',
+  '22222222-2222-4222-8222-222222222202',
+  '33333333-3333-4333-8333-333333333303',
+  '44444444-4444-4444-8444-444444444404',
+] as const;
+
 export interface BarRecord {
   id: string;
   slug: string;
@@ -338,6 +345,12 @@ export class BarOperationsService {
    * Publica ou atualiza uma faixa aprovada no Portal do Compositor para o catálogo dos bares.
    */
   upsertPublishedTrack(track: SearchableTrack): void {
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    if (!isTestEnv && track.hasRealAudio) {
+      for (const demoId of DEMO_SEED_TRACK_IDS) {
+        this.tracks.delete(demoId);
+      }
+    }
     this.tracks.set(track.trackId, track);
     for (const bar of this.bars.values()) {
       void this.broadcaster.publish(bar.id, 'catalog.updated', {

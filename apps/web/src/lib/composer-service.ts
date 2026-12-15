@@ -1376,6 +1376,100 @@ export class ComposerPortalService {
   }
 
   /**
+   * Publica em 1 clique uma faixa pronta para revisão usando os padrões do administrador do estúdio.
+   */
+  quickPublishTrack(
+    trackId: string,
+    adminHandle = 'hokage22b',
+    signedIp = '127.0.0.1',
+  ): ComposerTrackRecord {
+    const track = this.getTrackById(trackId);
+    if (track.status === 'published') {
+      if (track.lyrics) {
+        this.syncTrackToBarCatalog(track);
+      }
+      return track;
+    }
+
+    if (track.status === 'blocked_copyright') {
+      throw new DomainError(
+        'Não é possível publicar uma música bloqueada por copyright.',
+        403,
+        'TRACK_BLOCKED_COPYRIGHT',
+      );
+    }
+
+    const durationMs = track.durationMs ?? track.lyrics?.durationMs ?? null;
+    if (!track.lyrics || !durationMs) {
+      throw new DomainError(
+        'Conclua o processamento e a revisão da letra antes de publicar.',
+        409,
+        'TRACK_NOT_READY',
+      );
+    }
+    track.durationMs = durationMs;
+
+    const cleanAdmin = adminHandle.trim() || 'hokage22b';
+    const emailLocal = cleanAdmin.replace(/[^a-zA-Z0-9._-]/g, '').toLowerCase() || 'admin';
+    const contractText = buildDigitalContractText({
+      title: track.title,
+      artistDisplay: track.artistDisplay,
+      ecadAffiliated: false,
+    });
+
+    return this.publishTrack(
+      track.id,
+      '11111111-1111-4111-8111-111111111111',
+      signedIp,
+      {
+        contractVersion: DIGITAL_CONTRACT_VERSION,
+        contractSha256: sha256Hex(contractText),
+        ecadAssociationDeclared: false,
+        oneStopConfirmed: true,
+        splits: [{ invitedEmail: `${emailLocal}@spotke.local`, shareBps: 10_000 }],
+        origin: track.origin ?? {
+          uploadedBy: cleanAdmin,
+          rightsSource: track.isOriginal ? 'artist_owner' : 'bar_repertoire',
+          authorizedAt: new Date().toISOString(),
+        },
+      },
+    );
+  }
+
+  /**
+   * Publica todas as faixas prontas para revisão e re-sincroniza o catálogo publicado com o cardápio do bar.
+   */
+  syncAllReadyTracksToCatalog(
+    adminHandle = 'hokage22b',
+    signedIp = '127.0.0.1',
+  ): {
+    publishedCount: number;
+    syncedCount: number;
+    tracks: ComposerTrackRecord[];
+  } {
+    let publishedCount = 0;
+    let syncedCount = 0;
+
+    for (const track of this.tracks.values()) {
+      const durationMs = track.durationMs ?? track.lyrics?.durationMs ?? null;
+      if (track.status === 'ready_for_review' && track.lyrics && durationMs) {
+        this.quickPublishTrack(track.id, adminHandle, signedIp);
+        publishedCount += 1;
+        syncedCount += 1;
+      } else if (track.status === 'published' && track.lyrics) {
+        this.syncTrackToBarCatalog(track);
+        syncedCount += 1;
+      }
+    }
+
+    return {
+      publishedCount,
+      syncedCount,
+      tracks: this.listTracks(),
+    };
+  }
+
+  /**
    * Solicita geracao do Kit Video Karaoke Vertical 9:16 (Reels/TikTok) para uma musica publicada.
    */
   requestVerticalKit(trackId: string): {

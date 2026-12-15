@@ -513,4 +513,51 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('publica e sincroniza faixas prontas no cardápio do bar via syncAllReadyTracksToCatalog', async () => {
+    const barService = new BarOperationsService();
+    const composerService = new ComposerPortalService({
+      persistToDisk: false,
+      barService,
+    });
+
+    const { track } = composerService.createTrackDraft(
+      'composer-sync-1',
+      {
+        title: 'Star Shopping',
+        artistDisplay: 'Lil Peep',
+        genre: 'Rap / Trap',
+        isOriginal: false,
+        rawLyricsText: 'Wait right here\nI will be back in the morning',
+        uploadFilename: 'star_shopping.mp3',
+        uploadContentType: 'audio/mpeg',
+        uploadSizeBytes: 3_500_000,
+        hasSeparateInstrumental: false,
+      },
+      '@lilpeep',
+      'en-US',
+    );
+
+    await composerService.startTrackProcessing(track.id);
+    expect(composerService.getTrackById(track.id).status).toBe('ready_for_review');
+
+    const syncResult = composerService.syncAllReadyTracksToCatalog('hokage22b');
+    expect(syncResult.publishedCount).toBe(1);
+    expect(syncResult.syncedCount).toBe(1);
+
+    const publishedTrack = composerService.getTrackById(track.id);
+    expect(publishedTrack.status).toBe('published');
+    expect(publishedTrack.origin?.uploadedBy).toBe('hokage22b');
+    expect(publishedTrack.contract?.contractSha256).toMatch(/^[a-f0-9]{64}$/);
+
+    const catalog = await barService.searchCatalog('bar-piloto', {
+      q: 'Star Shopping',
+      onlyOriginals: false,
+      limit: 20,
+      offset: 0,
+    });
+    expect(catalog.items.some((item) => item.trackId === track.id && item.artistDisplay === 'Lil Peep')).toBe(
+      true,
+    );
+  });
 });
