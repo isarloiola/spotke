@@ -17,7 +17,7 @@ export default function HomePage() {
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Link
           href="/m/bar-piloto?table=Mesa%2004"
           className="group rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 transition hover:border-amber-500"
@@ -61,8 +61,24 @@ export default function HomePage() {
             Portal do Compositor →
           </h2>
           <p className="mt-2 text-sm text-zinc-400">
-            Upload de músicas, revisão rápida da letra sincronizada, splits de coautores e contrato
-            digital.
+            Upload de músicas autorais ou repertório autorizado, sincronização na GTX 1050 Ti,
+            splits e contrato digital.
+          </p>
+        </Link>
+
+        <Link
+          href="/pacotes"
+          className="group rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 transition hover:border-amber-400"
+        >
+          <p className="text-xs font-bold tracking-widest text-amber-300 uppercase">
+            Distribuição Local-First
+          </p>
+          <h2 className="mt-2 text-2xl font-extrabold text-white group-hover:text-amber-200">
+            Pacotes .spotke →
+          </h2>
+          <p className="mt-2 text-sm text-zinc-400">
+            Exporte pacotes completos ou delta por bar para levar por pen drive e tocar 100%
+            offline.
           </p>
         </Link>
       </div>

@@ -274,6 +274,60 @@ export class BarOperationsService {
     return Array.from(this.bars.values());
   }
 
+  getCustomBars(): BarRecord[] {
+    const pilotId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+    return Array.from(this.bars.values()).filter((b) => b.id !== pilotId);
+  }
+
+  hydrateCustomBars(bars: BarRecord[]): void {
+    for (const bar of bars) {
+      if (bar?.id && bar.slug && bar.name) {
+        this.bars.set(bar.id, bar);
+      }
+    }
+  }
+
+  createBar(input: {
+    id?: string;
+    name: string;
+    slug?: string;
+    city?: string;
+    state?: string;
+  }): BarRecord {
+    const cleanName = input.name.trim();
+    if (cleanName.length < 2) {
+      throw new DomainError('Nome do bar deve ter ao menos 2 caracteres.', 400, 'INVALID_BAR_NAME');
+    }
+
+    const baseSlug = (input.slug?.trim() || cleanName)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const slug = baseSlug || `bar-${randomUUID().slice(0, 6)}`;
+
+    for (const existing of this.bars.values()) {
+      if (existing.slug === slug) {
+        throw new DomainError(`Já existe um bar com slug "${slug}".`, 409, 'BAR_SLUG_EXISTS');
+      }
+    }
+
+    const bar: BarRecord = {
+      id: input.id ?? randomUUID(),
+      slug,
+      name: cleanName,
+      city: input.city?.trim() || 'Brasil',
+      state: input.state?.trim().toUpperCase().slice(0, 2) || 'BR',
+      subscriptionActive: true,
+      moderationMode: false,
+      maxActiveRequestsPerGuest: DEFAULT_MAX_ACTIVE_REQUESTS_PER_GUEST,
+    };
+
+    this.bars.set(bar.id, bar);
+    return bar;
+  }
+
   setBarSubscriptionStatus(barId: string, status: SubscriptionStatus): BarRecord {
     const bar = this.getBarById(barId);
     bar.subscriptionActive = status === 'active' || status === 'trial';

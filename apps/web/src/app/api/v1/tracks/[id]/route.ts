@@ -1,3 +1,4 @@
+import { trackOriginSchema } from '@spotke/shared';
 import { z } from 'zod';
 import { getComposerPortalService } from '@/lib/composer-service';
 import { handleApiError, jsonOk } from '@/lib/http';
@@ -16,6 +17,7 @@ const updateTrackMetadataSchema = z.object({
   isOriginal: z.boolean().optional(),
   spotifyUrl: z.string().trim().max(240).optional().nullable(),
   tiktokUrl: z.string().trim().max(240).optional().nullable(),
+  origin: trackOriginSchema.optional().nullable(),
 });
 
 export async function GET(

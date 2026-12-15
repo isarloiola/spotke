@@ -1,6 +1,6 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { QrCodeSvg } from '@spotke/ui';
 
@@ -53,7 +53,6 @@ interface CatalogTrackView {
 }
 
 export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string }) {
-  const router = useRouter();
   const [queue, setQueue] = useState<QueueSnapshot | null>(null);
   const [devices, setDevices] = useState<BarDeviceView[]>([]);
   const [promotions, setPromotions] = useState<PromotionView[]>([]);
@@ -67,12 +66,6 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
   const [catalog, setCatalog] = useState<CatalogTrackView[]>([]);
   const [confirmDeleteTrackId, setConfirmDeleteTrackId] = useState<string | null>(null);
   const [deletingTrackId, setDeletingTrackId] = useState<string | null>(null);
-  const [youtubeUrl, setYoutubeUrl] = useState('');
-  const [youtubeLanguage, setYoutubeLanguage] = useState<'auto' | 'pt-BR' | 'en-US' | 'es-ES'>(
-    'auto',
-  );
-  const [downloadingYouTube, setDownloadingYouTube] = useState(false);
-  const [youtubeError, setYoutubeError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     const [qRes, dRes, pRes, cRes] = await Promise.all([
@@ -223,41 +216,6 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
     }
   };
 
-  const handleImportFromYouTube = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!youtubeUrl.trim()) return;
-    setYoutubeError(null);
-    setStatusMessage(null);
-    setDownloadingYouTube(true);
-
-    try {
-      const res = await fetch('/api/v1/tracks/youtube-import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: youtubeUrl.trim(),
-          language: youtubeLanguage,
-        }),
-      });
-      const data = (await res.json()) as {
-        track?: { id: string; title: string };
-        error?: { message?: string };
-      };
-      if (!res.ok || !data.track) {
-        setYoutubeError(
-          data.error?.message ?? 'Não foi possível baixar o áudio deste link do YouTube.',
-        );
-        return;
-      }
-
-      router.push(`/compositor?trackId=${encodeURIComponent(data.track.id)}&step=lyrics`);
-    } catch {
-      setYoutubeError('Falha de comunicação ao baixar áudio do YouTube.');
-    } finally {
-      setDownloadingYouTube(false);
-    }
-  };
-
   const [mesaUrl, setMesaUrl] = useState(`https://app.spotke.com.br/m/${barSlug}`);
 
   useEffect(() => {
@@ -292,6 +250,12 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
           >
             Portal / Estúdio →
           </a>
+          <Link
+            href="/pacotes"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 hover:bg-amber-500/25"
+          >
+            Exportar .spotke →
+          </Link>
           <a
             href={`/m/${barSlug}`}
             target="_blank"
@@ -423,71 +387,6 @@ export function BarPanelClient({ barSlug = 'bar-piloto' }: { barSlug?: string })
                 ))
               )}
             </div>
-          </section>
-
-          <section className="space-y-3 rounded-2xl border border-sky-500/35 bg-sky-500/5 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <span className="text-[10px] font-bold tracking-widest text-sky-400 uppercase">
-                  Inserir Música (YouTube → Karaokê IA)
-                </span>
-                <h2 className="text-lg font-extrabold text-white">
-                  Baixar MP3 do YouTube e Sincronizar
-                </h2>
-              </div>
-              <span className="rounded-full bg-sky-500/15 px-2.5 py-1 text-[10px] font-bold text-sky-300">
-                PT-BR · Inglês · Espanhol
-              </span>
-            </div>
-
-            <form onSubmit={(e) => void handleImportFromYouTube(e)} className="space-y-3">
-              <div className="grid gap-2 sm:grid-cols-12">
-                <input
-                  type="url"
-                  required
-                  placeholder="Cole o link do YouTube (ex.: https://www.youtube.com/watch?v=...)"
-                  value={youtubeUrl}
-                  onChange={(e) => setYoutubeUrl(e.target.value)}
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white sm:col-span-8"
-                />
-                <select
-                  value={youtubeLanguage}
-                  onChange={(e) =>
-                    setYoutubeLanguage(
-                      e.target.value as 'auto' | 'pt-BR' | 'en-US' | 'es-ES',
-                    )
-                  }
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-bold text-white sm:col-span-4"
-                >
-                  <option value="auto">Idioma: Automático</option>
-                  <option value="pt-BR">Português (PT-BR)</option>
-                  <option value="en-US">Inglês (EN)</option>
-                  <option value="es-ES">Espanhol (ES)</option>
-                </select>
-              </div>
-
-              {youtubeError && (
-                <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
-                  {youtubeError}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-[11px] text-zinc-400">
-                  Baixa o MP3 e já abre a tela para colar a letra e rodar a GTX 1050 Ti. Use apenas
-                  obras autorizadas/licenciadas em operação comercial (ECAD).
-                </p>
-                <button
-                  type="submit"
-                  disabled={downloadingYouTube}
-                  className="cursor-pointer rounded-xl bg-sky-500 px-4 py-2 text-xs font-extrabold text-zinc-950 transition hover:bg-sky-400 disabled:opacity-50"
-                >
-                  {downloadingYouTube
-                    ? 'Baixando áudio MP3 do YouTube...'
-                    : 'Baixar MP3 e Inserir Letra →'}
-                </button>
-              </div>
-            </form>
           </section>
 
           <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">

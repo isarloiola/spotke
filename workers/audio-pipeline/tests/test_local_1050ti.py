@@ -11,10 +11,6 @@ LOCAL_KIT_ROOT = Path(__file__).resolve().parents[1] / "local-1050ti"
 if str(LOCAL_KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(LOCAL_KIT_ROOT))
 
-from download_youtube_audio import (  # noqa: E402
-    is_valid_youtube_url,
-    parse_youtube_title_artist,
-)
 from lyrics_verifier import (  # noqa: E402
     extract_asr_words,
     reconcile_lyrics_with_asr,
@@ -401,26 +397,7 @@ class Local1050TiWorkerTests(unittest.TestCase):
         self.assertIn("Mais perto do monte", suggestions)
         self.assertIn("Mais perto da face", suggestions)
 
-    def test_youtube_title_parser_and_multilingual_language_support(self) -> None:
-        self.assertTrue(is_valid_youtube_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
-        self.assertTrue(is_valid_youtube_url("https://youtu.be/dQw4w9WgXcQ"))
-        self.assertTrue(is_valid_youtube_url("https://music.youtube.com/watch?v=abc123"))
-        self.assertFalse(is_valid_youtube_url("https://evil.example.com/watch?v=123"))
-
-        title1, artist1 = parse_youtube_title_artist(
-            "Bon Jovi - Livin' On A Prayer (Official Music Video)",
-            uploader="BonJoviVEVO",
-        )
-        self.assertEqual((title1, artist1), ("Livin' On A Prayer", "Bon Jovi"))
-
-        title2, artist2 = parse_youtube_title_artist(
-            "É Tudo Sobre Você (Clipe Oficial)",
-            uploader="MORADA",
-            artist_meta="MORADA",
-            track_meta="É Tudo Sobre Você",
-        )
-        self.assertEqual((title2, artist2), ("É Tudo Sobre Você", "MORADA"))
-
+    def test_multilingual_language_support(self) -> None:
         self.assertEqual(_resolve_whisper_language("en-US"), ("en", "en-US"))
         self.assertEqual(_resolve_whisper_language("pt-BR"), ("pt", "pt-BR"))
         self.assertEqual(_resolve_whisper_language("es-ES"), ("es", "es-ES"))

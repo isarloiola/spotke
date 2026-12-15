@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DomainError } from './bar-service';
 
@@ -61,9 +61,9 @@ export function sanitizeObjectKey(rawKey: string): string {
   return segments.join('/');
 }
 
-export function resolveMediaFilePath(objectKey: string): string {
+export function resolveMediaFilePath(objectKey: string, mediaRootOverride?: string): string {
   const safeKey = sanitizeObjectKey(objectKey);
-  const root = path.resolve(getLocalMediaRoot());
+  const root = path.resolve(mediaRootOverride ?? getLocalMediaRoot());
   const fullPath = path.resolve(root, safeKey);
   if (!fullPath.startsWith(root + path.sep) && fullPath !== root) {
     throw new DomainError('Caminho fora do diretório de mídia.', 400, 'INVALID_MEDIA_KEY');
@@ -74,9 +74,10 @@ export function resolveMediaFilePath(objectKey: string): string {
 export async function saveLocalMediaFile(
   objectKey: string,
   bytes: Uint8Array,
+  mediaRootOverride?: string,
 ): Promise<{ objectKey: string; filePath: string; sizeBytes: number }> {
   const safeKey = sanitizeObjectKey(objectKey);
-  const filePath = resolveMediaFilePath(safeKey);
+  const filePath = resolveMediaFilePath(safeKey, mediaRootOverride);
   await mkdir(path.dirname(filePath), { recursive: true });
   await writeFile(filePath, bytes);
   return {
@@ -86,9 +87,25 @@ export async function saveLocalMediaFile(
   };
 }
 
-export async function getLocalMediaSize(objectKey: string): Promise<number | null> {
+export async function readLocalMediaFile(
+  objectKey: string,
+  mediaRootOverride?: string,
+): Promise<Uint8Array | null> {
   try {
-    const filePath = resolveMediaFilePath(objectKey);
+    const filePath = resolveMediaFilePath(objectKey, mediaRootOverride);
+    const buf = await readFile(filePath);
+    return new Uint8Array(buf);
+  } catch {
+    return null;
+  }
+}
+
+export async function getLocalMediaSize(
+  objectKey: string,
+  mediaRootOverride?: string,
+): Promise<number | null> {
+  try {
+    const filePath = resolveMediaFilePath(objectKey, mediaRootOverride);
     const info = await stat(filePath);
     return info.isFile() ? info.size : null;
   } catch {
@@ -96,17 +113,21 @@ export async function getLocalMediaSize(objectKey: string): Promise<number | nul
   }
 }
 
-export async function hasLocalMediaFile(objectKey: string): Promise<boolean> {
-  const size = await getLocalMediaSize(objectKey);
+export async function hasLocalMediaFile(
+  objectKey: string,
+  mediaRootOverride?: string,
+): Promise<boolean> {
+  const size = await getLocalMediaSize(objectKey, mediaRootOverride);
   return size !== null && size > 0;
 }
 
 export async function deleteLocalTrackMedia(
   trackId: string,
   objectKeys: Array<string | null | undefined> = [],
+  mediaRootOverride?: string,
 ): Promise<void> {
   try {
-    const trackDir = resolveMediaFilePath(`tracks/${trackId}`);
+    const trackDir = resolveMediaFilePath(`tracks/${trackId}`, mediaRootOverride);
     await rm(trackDir, { recursive: true, force: true });
   } catch {
     // Ignora ausência ou bloqueio transitório ao remover pasta processada
@@ -116,12 +137,12 @@ export async function deleteLocalTrackMedia(
     if (!key || !key.trim()) continue;
     try {
       const safeKey = sanitizeObjectKey(key);
-      const filePath = resolveMediaFilePath(safeKey);
+      const filePath = resolveMediaFilePath(safeKey, mediaRootOverride);
       await rm(filePath, { force: true });
 
       const parts = safeKey.split('/');
       if (parts[0] === 'raw' && parts.length >= 3 && parts[2] === trackId) {
-        const rawTrackDir = resolveMediaFilePath(parts.slice(0, 3).join('/'));
+        const rawTrackDir = resolveMediaFilePath(parts.slice(0, 3).join('/'), mediaRootOverride);
         await rm(rawTrackDir, { recursive: true, force: true });
       }
     } catch {

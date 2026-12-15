@@ -4,7 +4,6 @@ import {
   normalizeInstagramHandle,
 } from '../lib/artist-directory';
 import { getBarOperationsService } from '../lib/bar-service';
-import { isValidYouTubeUrl } from '../lib/youtube-downloader';
 import {
   buildDigitalContractText,
   ComposerPortalService,
@@ -180,7 +179,9 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
       deletedTrackId: track.id,
       removedFromComposer: true,
       removedFromBarCatalog: true,
+      tombstoneCreated: true,
     });
+    expect(composerService.listTombstones().some((t) => t.trackId === track.id)).toBe(true);
 
     expect(() => composerService.getTrackById(track.id)).toThrow(/não encontrada/i);
 
@@ -250,33 +251,51 @@ describe('Sprint 3 — Portal do Compositor, Webhook HMAC e Publicação', () =>
     );
   });
 
-  it('valida URLs do YouTube e processa rascunho importado após receber letra e idioma en-US', async () => {
-    expect(isValidYouTubeUrl('https://www.youtube.com/watch?v=1w7OgIMMRc4')).toBe(true);
-    expect(isValidYouTubeUrl('https://youtu.be/1w7OgIMMRc4')).toBe(true);
-    expect(isValidYouTubeUrl('https://music.youtube.com/watch?v=1w7OgIMMRc4')).toBe(true);
-    expect(isValidYouTubeUrl('https://example.com/music.mp3')).toBe(false);
-
+  it('registra origem/autorização explícita (artist_owner ou bar_repertoire) ao criar e publicar faixa', async () => {
     const composerService = new ComposerPortalService();
-    const draft = composerService.createTrackFromYouTubeImport('composer-yt-1', {
-      trackId: '77777777-7777-4777-8777-777777777707',
-      rawAudioKey: 'raw/composer-yt-1/77777777-7777-4777-8777-777777777707/youtube.mp3',
-      title: "Sweet Child O' Mine",
-      artistDisplay: "Guns N' Roses",
-      durationMs: 356_000,
-      sourceUrl: 'https://www.youtube.com/watch?v=1w7OgIMMRc4',
-      language: 'en-US',
+    const { track } = composerService.createTrackDraft('composer-origin-1', {
+      title: 'Samba Autorizado',
+      artistDisplay: 'Marina Ribeiro',
+      genre: 'Samba',
+      isOriginal: false,
+      rawLyricsText: 'Samba de raiz autorizado para o bar tocar sem parar',
+      uploadFilename: 'samba.wav',
+      uploadContentType: 'audio/wav',
+      uploadSizeBytes: 3_000_000,
+      hasSeparateInstrumental: false,
+      origin: {
+        uploadedBy: 'Bar Piloto',
+        rightsSource: 'bar_repertoire',
+        authorizedAt: '2026-12-14T21:00:00.000Z',
+        notes: 'Termo assinado nº 42',
+      },
     });
 
-    expect(draft.status).toBe('draft');
-    expect(draft.language).toBe('en-US');
+    expect(track.origin?.rightsSource).toBe('bar_repertoire');
+    expect(track.origin?.uploadedBy).toBe('Bar Piloto');
 
-    await expect(composerService.startTrackProcessing(draft.id)).rejects.toThrow(/letra/i);
-
-    const processed = await composerService.startTrackProcessing(draft.id, {
-      rawLyricsText: "She's got a smile that it seems to me\nReminds me of childhood memories",
-      language: 'en-US',
+    await composerService.startTrackProcessing(track.id);
+    const contractText = buildDigitalContractText({
+      title: track.title,
+      artistDisplay: track.artistDisplay,
+      ecadAffiliated: false,
     });
-    expect(processed.track.status).toBe('ready_for_review');
-    expect(processed.track.language).toBe('en-US');
+    const published = composerService.publishTrack(
+      track.id,
+      '11111111-1111-4111-8111-111111111111',
+      '127.0.0.1',
+      {
+        contractVersion: DIGITAL_CONTRACT_VERSION,
+        contractSha256: sha256Hex(contractText),
+        ecadAssociationDeclared: false,
+        oneStopConfirmed: true,
+        splits: [
+          { recipientProfileId: '11111111-1111-4111-8111-111111111111', shareBps: 10_000 },
+        ],
+      },
+    );
+
+    expect(published.status).toBe('published');
+    expect(published.origin?.notes).toBe('Termo assinado nº 42');
   });
 });

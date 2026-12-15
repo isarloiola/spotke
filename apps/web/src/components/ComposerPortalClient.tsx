@@ -31,6 +31,13 @@ interface TrackContractView {
   signedAt: string;
 }
 
+interface TrackOriginView {
+  uploadedBy: string;
+  rightsSource: 'artist_owner' | 'bar_repertoire';
+  authorizedAt: string;
+  notes?: string;
+}
+
 interface ComposerTrackView {
   id: string;
   title: string;
@@ -60,6 +67,7 @@ interface ComposerTrackView {
   truePeakDbtp: number | null;
   verticalVideoKey: string | null;
   verticalVideoStatus: 'idle' | 'queued' | 'ready';
+  origin?: TrackOriginView | null;
   lyrics: LyricsDocument | null;
   contract: TrackContractView | null;
   jobs: TrackJobView[];
@@ -141,8 +149,11 @@ export function ComposerPortalClient() {
     'auto',
   );
   const [uploadIsOriginal, setUploadIsOriginal] = useState(true);
-  const [youtubeQuickUrl, setYoutubeQuickUrl] = useState('');
-  const [importingYouTube, setImportingYouTube] = useState(false);
+  const [uploadRightsSource, setUploadRightsSource] = useState<'artist_owner' | 'bar_repertoire'>(
+    'artist_owner',
+  );
+  const [uploadOriginBy, setUploadOriginBy] = useState('Isar Loiola');
+  const [uploadOriginNotes, setUploadOriginNotes] = useState('');
   const [draftLyricsInput, setDraftLyricsInput] = useState('');
   const [startingDraftProcess, setStartingDraftProcess] = useState(false);
   const draftLyricsInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -172,10 +183,15 @@ export function ComposerPortalClient() {
   const [savingMetadata, setSavingMetadata] = useState(false);
   const prevSelectedTrackIdRef = useRef<string | null>(null);
 
-  // Estado de splits & contrato digital
+  // Estado de splits, origem/autorização & contrato digital
   const [splits, setSplits] = useState<SplitRow[]>([
     { recipient: '11111111-1111-4111-8111-111111111111', percentage: 100 },
   ]);
+  const [publishRightsSource, setPublishRightsSource] = useState<'artist_owner' | 'bar_repertoire'>(
+    'artist_owner',
+  );
+  const [publishOriginBy, setPublishOriginBy] = useState('Isar Loiola');
+  const [publishOriginNotes, setPublishOriginNotes] = useState('');
   const [ecadAffiliated, setEcadAffiliated] = useState(false);
   const [oneStopConfirmed, setOneStopConfirmed] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -246,6 +262,15 @@ export function ComposerPortalClient() {
       setEditIsOriginal(selectedTrack.isOriginal ?? true);
       setEditSpotifyUrl(selectedTrack.socialLinks?.spotify ?? '');
       setEditTiktokUrl(selectedTrack.socialLinks?.tiktok ?? '');
+      if (selectedTrack.origin) {
+        setPublishRightsSource(selectedTrack.origin.rightsSource);
+        setPublishOriginBy(selectedTrack.origin.uploadedBy);
+        setPublishOriginNotes(selectedTrack.origin.notes ?? '');
+      } else {
+        setPublishRightsSource(selectedTrack.isOriginal === false ? 'bar_repertoire' : 'artist_owner');
+        setPublishOriginBy(selectedTrack.artistDisplay || 'Isar Loiola');
+        setPublishOriginNotes('');
+      }
     }
 
     if (
@@ -369,6 +394,12 @@ export function ComposerPortalClient() {
             hasSeparateInstrumental && instrumentalFile ? instrumentalFile.name : undefined,
           providedInstrumentalContentType:
             hasSeparateInstrumental && instrumentalFile ? instContentType : undefined,
+          origin: {
+            uploadedBy: uploadOriginBy.trim() || artistDisplay.trim() || 'Estúdio Local',
+            rightsSource: uploadRightsSource,
+            authorizedAt: new Date().toISOString(),
+            notes: uploadOriginNotes.trim() || undefined,
+          },
         }),
       });
 
@@ -561,6 +592,13 @@ export function ComposerPortalClient() {
           ecadAssociationDeclared: ecadAffiliated,
           oneStopConfirmed,
           splits: normalizedSplits,
+          origin: {
+            uploadedBy:
+              publishOriginBy.trim() || selectedTrack.artistDisplay || 'Estúdio Local',
+            rightsSource: publishRightsSource,
+            authorizedAt: selectedTrack.origin?.authorizedAt ?? new Date().toISOString(),
+            notes: publishOriginNotes.trim() || undefined,
+          },
         }),
       });
 
@@ -638,46 +676,6 @@ export function ComposerPortalClient() {
       });
     } catch {
       setFeedback({ type: 'err', text: 'Falha de comunicação ao iniciar re-sincronização.' });
-    }
-  };
-
-  const handleQuickYouTubeImport = async () => {
-    if (!youtubeQuickUrl.trim()) return;
-    setFeedback(null);
-    setImportingYouTube(true);
-    try {
-      const res = await fetch('/api/v1/tracks/youtube-import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: youtubeQuickUrl.trim(),
-          language: uploadLanguage,
-        }),
-      });
-      const data = (await res.json()) as {
-        track?: ComposerTrackView;
-        error?: { message?: string };
-      };
-      if (!res.ok || !data.track) {
-        setFeedback({
-          type: 'err',
-          text: data.error?.message ?? 'Erro ao baixar áudio do YouTube.',
-        });
-        return;
-      }
-      setYoutubeQuickUrl('');
-      await loadTracks();
-      setSelectedId(data.track.id);
-      setActiveTab('upload');
-      setFeedback({
-        type: 'ok',
-        text: `Áudio MP3 de "${data.track.title}" baixado! Cole a letra abaixo para processar na IA.`,
-      });
-      setTimeout(() => draftLyricsInputRef.current?.focus(), 80);
-    } catch {
-      setFeedback({ type: 'err', text: 'Falha de comunicação ao baixar áudio do YouTube.' });
-    } finally {
-      setImportingYouTube(false);
     }
   };
 
@@ -799,6 +797,12 @@ export function ComposerPortalClient() {
           >
             + Nova Música
           </button>
+          <Link
+            href="/pacotes"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 hover:bg-amber-500/25"
+          >
+            Exportar .spotke →
+          </Link>
           <Link
             href="/compositor/royalties"
             className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
@@ -1130,7 +1134,7 @@ export function ComposerPortalClient() {
                   );
                 })()}
 
-              {/* Fluxo direto após baixar MP3 do YouTube: áudio pronto aguardando letra + IA */}
+              {/* Rascunho de áudio local aguardando letra + IA */}
               {selectedTrack &&
                 selectedTrack.status === 'draft' &&
                 selectedTrack.rawAudioKey &&
@@ -1261,41 +1265,8 @@ export function ComposerPortalClient() {
                   </form>
                 )}
 
-              {/* Importador rápido direto do YouTube nesta aba também */}
               {(!selectedTrack || selectedTrack.status !== 'draft' || Boolean(selectedTrack.lyrics)) && (
                 <>
-                  <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-sky-500/30 bg-sky-500/5 p-3">
-                    <input
-                      type="url"
-                      placeholder="Ou cole um link do YouTube para baixar MP3 direto..."
-                      value={youtubeQuickUrl}
-                      onChange={(e) => setYoutubeQuickUrl(e.target.value)}
-                      className="min-w-[240px] flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white"
-                    />
-                    <select
-                      value={uploadLanguage}
-                      onChange={(e) =>
-                        setUploadLanguage(
-                          e.target.value as 'auto' | 'pt-BR' | 'en-US' | 'es-ES',
-                        )
-                      }
-                      className="rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs font-bold text-white"
-                    >
-                      <option value="auto">Idioma: Auto</option>
-                      <option value="pt-BR">PT-BR</option>
-                      <option value="en-US">Inglês (EN)</option>
-                      <option value="es-ES">Espanhol</option>
-                    </select>
-                    <button
-                      type="button"
-                      disabled={importingYouTube || !youtubeQuickUrl.trim()}
-                      onClick={() => void handleQuickYouTubeImport()}
-                      className="cursor-pointer rounded-xl bg-sky-500 px-3 py-2 text-xs font-extrabold text-zinc-950 hover:bg-sky-400 disabled:opacity-40"
-                    >
-                      {importingYouTube ? 'Baixando MP3...' : 'Baixar do YouTube'}
-                    </button>
-                  </div>
-
                   <form onSubmit={(e) => void handleUploadAndProcess(e)} className="space-y-4">
                 {/* Dropzone de arquivo */}
                 <div
@@ -1423,8 +1394,48 @@ export function ComposerPortalClient() {
                     onChange={(e) => setUploadIsOriginal(e.target.checked)}
                     className="accent-amber-500"
                   />
-                  Música autoral do compositor (desmarque se for artista famoso / acervo externo)
+                  Música autoral do compositor (desmarque se for repertório autorizado do bar)
                 </label>
+
+                <div className="grid gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-zinc-400">
+                      Origem / Autorização (obrigatório para exportar .spotke) *
+                    </label>
+                    <select
+                      value={uploadRightsSource}
+                      onChange={(e) =>
+                        setUploadRightsSource(
+                          e.target.value as 'artist_owner' | 'bar_repertoire',
+                        )
+                      }
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs font-semibold text-white"
+                    >
+                      <option value="artist_owner">Artista dono da obra (Autoral)</option>
+                      <option value="bar_repertoire">Repertório autorizado do bar</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-zinc-400">
+                      Quem enviou / Responsável *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Nome de quem enviou"
+                      value={uploadOriginBy}
+                      onChange={(e) => setUploadOriginBy(e.target.value)}
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Observação / Nº do termo ou observação (opcional)"
+                    value={uploadOriginNotes}
+                    onChange={(e) => setUploadOriginNotes(e.target.value)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white sm:col-span-2"
+                  />
+                </div>
 
                 <p className="text-[11px] text-zinc-400">
                   Tom e BPM serão identificados automaticamente a partir do áudio real após o envio.
@@ -1604,6 +1615,41 @@ export function ComposerPortalClient() {
                         </button>
                       </div>
                     ))}
+                  </div>
+
+                  <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950 p-4 text-xs">
+                    <p className="font-bold text-sky-300 uppercase">
+                      Origem e Autorização para Pacote .spotke
+                    </p>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <select
+                        value={publishRightsSource}
+                        onChange={(e) =>
+                          setPublishRightsSource(
+                            e.target.value as 'artist_owner' | 'bar_repertoire',
+                          )
+                        }
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-white"
+                      >
+                        <option value="artist_owner">Artista dono da obra (Autoral)</option>
+                        <option value="bar_repertoire">Repertório autorizado do bar</option>
+                      </select>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Quem enviou / titular responsável *"
+                        value={publishOriginBy}
+                        onChange={(e) => setPublishOriginBy(e.target.value)}
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Observação / referência de autorização (opcional)"
+                        value={publishOriginNotes}
+                        onChange={(e) => setPublishOriginNotes(e.target.value)}
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white sm:col-span-2"
+                      />
+                    </div>
                   </div>
 
                   <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950 p-4 text-xs text-zinc-300">

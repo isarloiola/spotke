@@ -4,12 +4,14 @@ import {
   publishTrackInputSchema,
   TARGET_LOUDNESS_LUFS,
   TARGET_TRUE_PEAK_DBTP,
+  trackOriginSchema,
   type AudioJobStatus,
   type AudioJobType,
   type AudioPipelineWebhookPayload,
   type CreateTrackInput,
   type LyricsDocument,
   type PublishTrackInput,
+  type TrackOrigin,
   type TrackSplitInput,
   type TrackStatus,
 } from '@spotke/shared';
@@ -17,8 +19,7 @@ import {
   getArtistDirectoryService,
   normalizeInstagramHandle,
 } from './artist-directory';
-import { DomainError, getBarOperationsService } from './bar-service';
-import { normalizeSearchText } from './catalog-search';
+import { type BarOperationsService, DomainError, getBarOperationsService } from './bar-service';
 import {
   buildSimulatedLyricsDocument,
   dispatchAudioPipelineJob,
@@ -35,8 +36,16 @@ import {
   findLocalGpuWorkerPaths,
   getLocalMediaSize,
   hasLocalMediaFile,
+  saveLocalMediaFile,
 } from './local-media-storage';
 import { createR2PresignedPutUrl } from './r2-storage';
+import {
+  getDefaultStudioStateFilePath,
+  loadStudioStateFromFile,
+  saveStudioStateToFile,
+  type CatalogExportRecord,
+  type TrackTombstoneRecord,
+} from './studio-persistence';
 
 export interface ComposerAudioJobRecord {
   id: string;
@@ -97,8 +106,10 @@ export interface ComposerTrackRecord {
   instrumentalKey: string | null;
   vocalsKey: string | null;
   lyricsKey: string | null;
+  coverKey: string | null;
   verticalVideoKey: string | null;
   verticalVideoStatus: 'idle' | 'queued' | 'ready';
+  origin: TrackOrigin | null;
   lyrics: LyricsDocument | null;
   splits: TrackSplitInput[];
   contract: TrackContractRecord | null;
@@ -147,11 +158,159 @@ function buildBarTrackSocialLinks(track: ComposerTrackRecord): {
   return { instagram, spotify, tiktok };
 }
 
+export interface ComposerPortalServiceOptions {
+  persistToDisk?: boolean;
+  stateFilePath?: string;
+  mediaRoot?: string;
+  barService?: BarOperationsService;
+}
+
 export class ComposerPortalService {
   private readonly tracks = new Map<string, ComposerTrackRecord>();
+  private readonly tombstones = new Map<string, TrackTombstoneRecord>();
+  private readonly exports: CatalogExportRecord[] = [];
+  private nextCatalogVersion = 1;
+  private readonly persistToDisk: boolean;
+  private readonly stateFilePath: string;
+  private readonly mediaRoot?: string;
+  private readonly barServiceProvider: () => BarOperationsService;
 
-  constructor() {
-    this.seedDemoTrack();
+  constructor(options?: ComposerPortalServiceOptions) {
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    this.persistToDisk = options?.persistToDisk ?? (Boolean(options?.stateFilePath) || !isTestEnv);
+    this.stateFilePath = options?.stateFilePath ?? getDefaultStudioStateFilePath();
+    this.mediaRoot = options?.mediaRoot;
+    this.barServiceProvider = () => options?.barService ?? getBarOperationsService();
+
+    if (this.persistToDisk) {
+      this.hydrateFromDisk();
+    } else {
+      this.seedDemoTrack();
+    }
+  }
+
+  getMediaRoot(): string | undefined {
+    return this.mediaRoot;
+  }
+
+  getBarService(): BarOperationsService {
+    return this.barServiceProvider();
+  }
+
+  private hydrateFromDisk(): void {
+    const state = loadStudioStateFromFile(this.stateFilePath);
+    this.nextCatalogVersion = state.nextCatalogVersion;
+
+    if (state.customBars.length > 0) {
+      this.barServiceProvider().hydrateCustomBars(state.customBars);
+    }
+
+    for (const tomb of state.tombstones) {
+      if (tomb?.trackId) {
+        this.tombstones.set(tomb.trackId, tomb);
+      }
+    }
+
+    for (const exp of state.exports) {
+      if (exp?.packageId) {
+        this.exports.push(exp);
+      }
+    }
+
+    for (const track of state.tracks) {
+      if (!track?.id) continue;
+      // Recupera jobs que estavam rodando caso o processo tenha reiniciado no meio
+      const recovered =
+        track.status === 'processing'
+          ? {
+              ...track,
+              status: 'draft' as TrackStatus,
+              processingProgress: {
+                stage: 'interrupted',
+                percent: 0,
+                message: 'Processamento interrompido ao reiniciar o servidor. Reenvie para continuar.',
+              },
+            }
+          : track;
+
+      this.tracks.set(recovered.id, recovered);
+
+      if (recovered.status === 'published' && recovered.lyrics) {
+        this.syncTrackToBarCatalog(recovered);
+      }
+    }
+
+    if (this.tracks.size === 0 && this.tombstones.size === 0) {
+      this.seedDemoTrack();
+    }
+  }
+
+  persistState(): void {
+    if (!this.persistToDisk) return;
+    try {
+      saveStudioStateToFile(this.stateFilePath, {
+        version: 1,
+        nextCatalogVersion: this.nextCatalogVersion,
+        tracks: Array.from(this.tracks.values()),
+        tombstones: Array.from(this.tombstones.values()),
+        exports: [...this.exports],
+        customBars: this.barServiceProvider().getCustomBars(),
+      });
+    } catch {
+      // Evita falha fatal se houver bloqueio transitório de arquivo no Windows
+    }
+  }
+
+  private syncTrackToBarCatalog(track: ComposerTrackRecord): void {
+    if (!track.lyrics) return;
+    this.barServiceProvider().upsertPublishedTrack({
+      trackId: track.id,
+      title: track.title,
+      artistDisplay: track.artistDisplay,
+      composerHandle: track.composerHandle,
+      genre: track.genre,
+      isOriginal: track.isOriginal,
+      durationMs: track.durationMs ?? track.lyrics.durationMs,
+      catalogVersion: track.catalogVersion,
+      defaultPitchSemitones: 0,
+      musicalKey: track.detectedMusicalKey ?? track.musicalKey,
+      detectedMusicalKey: track.detectedMusicalKey ?? undefined,
+      detectedBpm: track.detectedBpm ?? undefined,
+      hasRealAudio: track.hasRealAudio,
+      instrumentalUrl: track.hasRealAudio
+        ? `/api/v1/tracks/${track.id}/media?stem=instrumental`
+        : undefined,
+      vocalsUrl: track.hasRealAudio
+        ? `/api/v1/tracks/${track.id}/media?stem=vocals`
+        : undefined,
+      lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
+      lyrics: track.lyrics,
+      socialLinks: buildBarTrackSocialLinks(track),
+    });
+  }
+
+  listTombstones(): TrackTombstoneRecord[] {
+    return Array.from(this.tombstones.values()).sort((a, b) =>
+      b.removedAt.localeCompare(a.removedAt),
+    );
+  }
+
+  listExportHistory(targetBarId?: string | null): CatalogExportRecord[] {
+    const items =
+      targetBarId === undefined
+        ? this.exports
+        : this.exports.filter((e) => (e.targetBarId ?? null) === (targetBarId ?? null));
+    return [...items].sort((a, b) => a.catalogVersion - b.catalogVersion);
+  }
+
+  peekNextCatalogVersion(): number {
+    return this.nextCatalogVersion;
+  }
+
+  recordExport(record: CatalogExportRecord): void {
+    this.exports.push(record);
+    this.nextCatalogVersion = Math.max(this.nextCatalogVersion + 1, record.catalogVersion + 1);
+    this.persistState();
   }
 
   private seedDemoTrack(): void {
@@ -194,8 +353,10 @@ export class ComposerPortalService {
       instrumentalKey: `tracks/${demoTrackId}/instrumental.m4a`,
       vocalsKey: `tracks/${demoTrackId}/vocals.m4a`,
       lyricsKey: `tracks/${demoTrackId}/lyrics.json`,
+      coverKey: null,
       verticalVideoKey: null,
       verticalVideoStatus: 'idle',
+      origin: null,
       lyrics: buildSimulatedLyricsDocument(demoTrackId, rawLyrics, 180_000),
       splits: [
         {
@@ -239,30 +400,65 @@ export class ComposerPortalService {
     deletedTrackId: string;
     removedFromComposer: boolean;
     removedFromBarCatalog: boolean;
+    tombstoneCreated: boolean;
   }> {
     const composerTrack = this.tracks.get(trackId);
-    const removedFromBarCatalog = getBarOperationsService().removeTrack(trackId);
+    const removedFromBarCatalog = this.barServiceProvider().removeTrack(trackId);
 
     if (!composerTrack && !removedFromBarCatalog) {
       throw new DomainError('Música não encontrada.', 404, 'TRACK_NOT_FOUND');
     }
 
+    const wasEverExported = this.exports.some((exp) =>
+      exp.includedTracks.some((t) => t.trackId === trackId),
+    );
+    const shouldCreateTombstone =
+      composerTrack?.status === 'published' || removedFromBarCatalog || wasEverExported;
+
+    let tombstoneCreated = false;
+    if (shouldCreateTombstone) {
+      this.tombstones.set(trackId, {
+        trackId,
+        trackVersion: (composerTrack?.catalogVersion ?? 1) + 1,
+        removedAt: new Date().toISOString(),
+        reason: `Faixa "${composerTrack?.title ?? trackId}" removida do catálogo`,
+      });
+      tombstoneCreated = true;
+    }
+
     if (composerTrack) {
       cancelLocalGpuTrackJob(trackId);
       this.tracks.delete(trackId);
-      await deleteLocalTrackMedia(trackId, [
-        composerTrack.rawAudioKey,
-        composerTrack.providedInstrumentalKey,
-      ]);
+      await deleteLocalTrackMedia(
+        trackId,
+        [composerTrack.rawAudioKey, composerTrack.providedInstrumentalKey, composerTrack.coverKey],
+        this.mediaRoot,
+      );
     } else {
-      await deleteLocalTrackMedia(trackId);
+      await deleteLocalTrackMedia(trackId, [], this.mediaRoot);
     }
+
+    this.persistState();
 
     return {
       deletedTrackId: trackId,
       removedFromComposer: Boolean(composerTrack),
       removedFromBarCatalog,
+      tombstoneCreated,
     };
+  }
+
+  async saveCoverImage(trackId: string, bytes: Uint8Array): Promise<ComposerTrackRecord> {
+    const track = this.getTrackById(trackId);
+    const coverKey = `tracks/${track.id}/cover.jpg`;
+    await saveLocalMediaFile(coverKey, bytes, this.mediaRoot);
+    track.coverKey = coverKey;
+    track.updatedAt = new Date().toISOString();
+    if (track.status === 'published') {
+      track.catalogVersion += 1;
+    }
+    this.persistState();
+    return track;
   }
 
   createTrackDraft(
@@ -321,8 +517,10 @@ export class ComposerPortalService {
       instrumentalKey: null,
       vocalsKey: null,
       lyricsKey: null,
+      coverKey: null,
       verticalVideoKey: null,
       verticalVideoStatus: 'idle',
+      origin: input.origin ?? null,
       lyrics: null,
       splits: [],
       contract: null,
@@ -333,85 +531,14 @@ export class ComposerPortalService {
     };
 
     this.tracks.set(trackId, record);
+    this.tombstones.delete(trackId);
+    this.persistState();
 
     return {
       track: record,
       upload: presigned,
       instrumentalUpload,
     };
-  }
-
-  createTrackFromYouTubeImport(
-    ownerId: string,
-    data: {
-      trackId: string;
-      rawAudioKey: string;
-      title: string;
-      artistDisplay: string;
-      durationMs: number;
-      sourceUrl: string;
-      language?: string;
-    },
-  ): ComposerTrackRecord {
-    const cleanArtist = data.artistDisplay.trim() || 'Artista Desconhecido';
-    const normArtist = normalizeSearchText(cleanArtist);
-    const savedMatch = getArtistDirectoryService()
-      .searchLocal(cleanArtist, 5)
-      .find((a) => a.normalizedName === normArtist);
-
-    const nowIso = new Date().toISOString();
-    const record: ComposerTrackRecord = {
-      id: data.trackId,
-      ownerId,
-      title: data.title.trim() || 'Música Importada',
-      artistDisplay: savedMatch?.name ?? cleanArtist,
-      composerHandle: savedMatch?.instagramHandle ?? '',
-      genre: savedMatch?.genre || 'Pop / Geral',
-      language: data.language?.trim() || 'auto',
-      sourceUrl: data.sourceUrl,
-      isOriginal: savedMatch?.isOriginal ?? false,
-      socialLinks: savedMatch
-        ? {
-            instagram: savedMatch.instagramHandle
-              ? `https://instagram.com/${savedMatch.instagramHandle.replace(/^@/, '')}`
-              : undefined,
-            spotify: savedMatch.spotifyUrl || undefined,
-            tiktok: savedMatch.tiktokUrl || undefined,
-          }
-        : {},
-      defaultPitchSemitones: 0,
-      musicalKey: 'Original',
-      detectedMusicalKey: null,
-      detectedBpm: null,
-      waveformPeaks: null,
-      alignmentMethod: null,
-      syncReport: null,
-      hasRealAudio: false,
-      rawLyricsText: '',
-      hasSeparateInstrumental: false,
-      providedInstrumentalKey: null,
-      processingProgress: null,
-      status: 'draft',
-      durationMs: data.durationMs,
-      lufsIntegrated: null,
-      truePeakDbtp: null,
-      rawAudioKey: data.rawAudioKey,
-      instrumentalKey: null,
-      vocalsKey: null,
-      lyricsKey: null,
-      verticalVideoKey: null,
-      verticalVideoStatus: 'idle',
-      lyrics: null,
-      splits: [],
-      contract: null,
-      jobs: [],
-      catalogVersion: 1,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    this.tracks.set(record.id, record);
-    return record;
   }
 
   private applyLocalGpuSuccess(
@@ -465,27 +592,9 @@ export class ComposerPortalService {
 
     if (preservePublished && track.lyrics) {
       track.catalogVersion += 1;
-      getBarOperationsService().upsertPublishedTrack({
-        trackId: track.id,
-        title: track.title,
-        artistDisplay: track.artistDisplay,
-        composerHandle: track.composerHandle,
-        genre: track.genre,
-        isOriginal: track.isOriginal,
-        durationMs: track.durationMs ?? track.lyrics.durationMs,
-        catalogVersion: track.catalogVersion,
-        defaultPitchSemitones: 0,
-        musicalKey: track.detectedMusicalKey ?? track.musicalKey,
-        detectedMusicalKey: track.detectedMusicalKey ?? undefined,
-        detectedBpm: track.detectedBpm ?? undefined,
-        hasRealAudio: track.hasRealAudio,
-        instrumentalUrl: `/api/v1/tracks/${track.id}/media?stem=instrumental`,
-        vocalsUrl: `/api/v1/tracks/${track.id}/media?stem=vocals`,
-        lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
-        lyrics: track.lyrics,
-        socialLinks: buildBarTrackSocialLinks(track),
-      });
+      this.syncTrackToBarCatalog(track);
     }
+    this.persistState();
   }
 
   private applyLocalGpuFailure(trackId: string, jobId: string, errorMessage: string): void {
@@ -506,6 +615,7 @@ export class ComposerPortalService {
       error: errorMessage,
     };
     track.updatedAt = nowIso;
+    this.persistState();
   }
 
   async startTrackProcessing(
@@ -683,6 +793,8 @@ export class ComposerPortalService {
       }
     }
 
+    this.persistState();
+
     return {
       track: this.getTrackById(track.id),
       job,
@@ -825,6 +937,7 @@ export class ComposerPortalService {
         track.status = 'draft';
       }
       track.updatedAt = nowIso;
+      this.persistState();
       return track;
     }
 
@@ -833,12 +946,14 @@ export class ComposerPortalService {
         payload.verticalVideoKey ?? `tracks/${track.id}/kit_vertical_9x16.mp4`;
       track.verticalVideoStatus = 'ready';
       track.updatedAt = nowIso;
+      this.persistState();
       return track;
     }
 
     if (payload.blockedCopyright) {
       track.status = 'blocked_copyright';
       track.updatedAt = nowIso;
+      this.persistState();
       return track;
     }
 
@@ -853,6 +968,7 @@ export class ComposerPortalService {
       track.lyrics ?? buildSimulatedLyricsDocument(track.id, track.rawLyricsText, durationMs);
     track.status = 'ready_for_review';
     track.updatedAt = nowIso;
+    this.persistState();
 
     return track;
   }
@@ -886,31 +1002,9 @@ export class ComposerPortalService {
     track.updatedAt = new Date().toISOString();
     if (track.status === 'published') {
       track.catalogVersion += 1;
-      getBarOperationsService().upsertPublishedTrack({
-        trackId: track.id,
-        title: track.title,
-        artistDisplay: track.artistDisplay,
-        composerHandle: track.composerHandle,
-        genre: track.genre,
-        isOriginal: track.isOriginal,
-        durationMs: track.durationMs ?? validated.durationMs,
-        catalogVersion: track.catalogVersion,
-        defaultPitchSemitones: 0,
-        musicalKey: track.detectedMusicalKey ?? track.musicalKey,
-        detectedMusicalKey: track.detectedMusicalKey ?? undefined,
-        detectedBpm: track.detectedBpm ?? undefined,
-        hasRealAudio: track.hasRealAudio,
-        instrumentalUrl: track.hasRealAudio
-          ? `/api/v1/tracks/${track.id}/media?stem=instrumental`
-          : undefined,
-        vocalsUrl: track.hasRealAudio
-          ? `/api/v1/tracks/${track.id}/media?stem=vocals`
-          : undefined,
-        lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
-        lyrics: track.lyrics,
-        socialLinks: buildBarTrackSocialLinks(track),
-      });
+      this.syncTrackToBarCatalog(track);
     }
+    this.persistState();
     return track;
   }
 
@@ -925,6 +1019,7 @@ export class ComposerPortalService {
       isOriginal?: boolean;
       spotifyUrl?: string | null;
       tiktokUrl?: string | null;
+      origin?: TrackOrigin | null;
     },
   ): ComposerTrackRecord {
     const track = this.getTrackById(trackId);
@@ -954,6 +1049,9 @@ export class ComposerPortalService {
     }
     if (typeof patch.isOriginal === 'boolean') {
       track.isOriginal = patch.isOriginal;
+    }
+    if (patch.origin) {
+      track.origin = trackOriginSchema.parse(patch.origin);
     }
 
     const nextLinks = { ...(track.socialLinks ?? {}) };
@@ -988,31 +1086,9 @@ export class ComposerPortalService {
 
     if (track.status === 'published' && track.lyrics) {
       track.catalogVersion += 1;
-      getBarOperationsService().upsertPublishedTrack({
-        trackId: track.id,
-        title: track.title,
-        artistDisplay: track.artistDisplay,
-        composerHandle: track.composerHandle,
-        genre: track.genre,
-        isOriginal: track.isOriginal,
-        durationMs: track.durationMs ?? track.lyrics.durationMs,
-        catalogVersion: track.catalogVersion,
-        defaultPitchSemitones: 0,
-        musicalKey: track.detectedMusicalKey ?? track.musicalKey,
-        detectedMusicalKey: track.detectedMusicalKey ?? undefined,
-        detectedBpm: track.detectedBpm ?? undefined,
-        hasRealAudio: track.hasRealAudio,
-        instrumentalUrl: track.hasRealAudio
-          ? `/api/v1/tracks/${track.id}/media?stem=instrumental`
-          : undefined,
-        vocalsUrl: track.hasRealAudio
-          ? `/api/v1/tracks/${track.id}/media?stem=vocals`
-          : undefined,
-        lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
-        lyrics: track.lyrics,
-        socialLinks: buildBarTrackSocialLinks(track),
-      });
+      this.syncTrackToBarCatalog(track);
     }
+    this.persistState();
 
     return track;
   }
@@ -1056,36 +1132,20 @@ export class ComposerPortalService {
 
     track.splits = validated.splits;
     track.contract = contract;
+    track.origin =
+      validated.origin ??
+      track.origin ?? {
+        uploadedBy: track.artistDisplay,
+        rightsSource: track.isOriginal ? 'artist_owner' : 'bar_repertoire',
+        authorizedAt: nowIso,
+      };
     track.status = 'published';
     track.catalogVersion += 1;
     track.updatedAt = nowIso;
 
     // Disponibiliza imediatamente no catálogo pesquisável dos bares (ex.: /m/bar-piloto).
-    const barService = getBarOperationsService();
-    barService.upsertPublishedTrack({
-      trackId: track.id,
-      title: track.title,
-      artistDisplay: track.artistDisplay,
-      composerHandle: track.composerHandle,
-      genre: track.genre,
-      isOriginal: track.isOriginal,
-      durationMs: track.durationMs,
-      catalogVersion: track.catalogVersion,
-      defaultPitchSemitones: 0,
-      musicalKey: track.detectedMusicalKey ?? track.musicalKey,
-      detectedMusicalKey: track.detectedMusicalKey ?? undefined,
-      detectedBpm: track.detectedBpm ?? undefined,
-      hasRealAudio: track.hasRealAudio,
-      instrumentalUrl: track.hasRealAudio
-        ? `/api/v1/tracks/${track.id}/media?stem=instrumental`
-        : undefined,
-      vocalsUrl: track.hasRealAudio
-        ? `/api/v1/tracks/${track.id}/media?stem=vocals`
-        : undefined,
-      lyricsSnippet: track.lyrics.lines.map((l) => l.text).join(' '),
-      lyrics: track.lyrics,
-      socialLinks: buildBarTrackSocialLinks(track),
-    });
+    this.syncTrackToBarCatalog(track);
+    this.persistState();
 
     return track;
   }
