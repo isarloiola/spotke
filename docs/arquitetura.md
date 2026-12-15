@@ -484,3 +484,13 @@ A arquitetura base já nasce escalável em sua superfície mais cara (mídia, GP
 - **Exceção autorizada (experimental, desligada por padrão):** microfone pelo celular do cliente via WebRTC. Flag `phoneMicEnabled` no painel do bar; sinalização por `POST /api/v1/bar/mic/signal` (evento SSE `mic.signal`); captura (`getUserMedia`) somente no `PhoneMicPanel` do cardápio; o player apenas reproduz o stream remoto (`apps/player/src/network/phone-mic.ts`) com ganho próprio. Atraso esperado ≈ 0,2–0,4 s e risco de microfonia. Exige HTTPS (`Permissions-Policy: microphone=(self)`).
 - **HTTPS em desenvolvimento:** `scripts/gen-dev-cert.mjs` gera certificado autoassinado em `certs/` (fora do Git) para `localhost` e IPs da rede; `pnpm dev` usa HTTPS no web e no player.
 - **Pendências conhecidas:** sem autenticação/seleção de quem pode falar no modo celular; reverb não se aplica à voz do celular; sem servidor TURN (fora da mesma rede depende de STUN/internet).
+
+---
+
+## 13. Importador em Lote de Playlists do YouTube (Estúdio Local — dez/2026)
+
+- **Escopo:** exceção autorizada pelo dono do projeto (`AGENTS.md` §8) para baixar vídeos individuais ou playlists inteiras do YouTube no PC do estúdio (`workers/audio-pipeline/local-1050ti/download_youtube_audio.py`) usando `yt-dlp` + `FFmpeg` local (`192 kbps` MP3 em `data/media/raw/<ownerId>/<trackId>/youtube.mp3`).
+- **Orquestração sequencial:** `apps/web/src/lib/youtube-batch-service.ts` persiste os lotes em `data/youtube-batches.json` (últimos 20 lotes; lotes interrompidos por reinício são marcados como `interrupted`), cria o rascunho em `ComposerPortalService` atribuído ao perfil padrão `hokage22b`, baixa o áudio, busca a letra online (`LRCLIB` / `lyrics.ovh`) e dispara `startTrackProcessing` na fila serializada da GTX 1050 Ti (`1` faixa por vez).
+- **Fallback de letra via Whisper:** quando nenhuma letra compatível é encontrada online, o lote envia `allowAutoTranscribe: true` para `process_track_job.py`, que executa `stable_whisper.transcribe` com `vad=True` sobre o vocal separado (`whisper-auto-transcribe`), preenche `rawLyricsText` automaticamente e gera `lyrics.json` com timestamps por palavra.
+- **Revisão obrigatória:** toda faixa concluída entra em `data/studio-state.json` com status `ready_for_review` para que o operador confira e corrija letra, artistas e autorização antes de publicar no cardápio ou exportar pacotes `.spotke`.
+- **Rotas REST:** `POST /api/v1/tracks/youtube-batch/preview`, `GET/POST /api/v1/tracks/youtube-batch`, `GET/DELETE /api/v1/tracks/youtube-batch/:batchId`.

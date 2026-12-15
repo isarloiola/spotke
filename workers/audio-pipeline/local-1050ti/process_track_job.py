@@ -315,6 +315,48 @@ def align_lyrics_with_vocal_activity(
     }
 
 
+def build_lyrics_from_asr_segments(
+    asr_segments: Sequence[Any],
+    track_id: str,
+    duration_ms: int,
+    *,
+    language: str = "pt-BR",
+) -> tuple[dict[str, Any], str]:
+    """
+    Constrói `lyrics.json` e o texto bruto da letra diretamente a partir dos segmentos
+    transcritos pelo Whisper quando nenhuma letra prévia foi encontrada.
+    """
+    non_empty_segs: list[Any] = []
+    line_texts: list[str] = []
+
+    for seg in asr_segments or []:
+        raw_text = seg.get("text", "") if isinstance(seg, dict) else getattr(seg, "text", "")
+        clean_text = " ".join(str(raw_text or "").split()).strip()
+        if not clean_text:
+            continue
+        non_empty_segs.append(seg)
+        line_texts.append(clean_text)
+
+    if not line_texts:
+        doc = build_lyrics_from_aligned_segments(
+            ["Instrumental"],
+            [],
+            track_id,
+            duration_ms,
+            language=language,
+        )
+        return doc, "Instrumental"
+
+    doc = build_lyrics_from_aligned_segments(
+        line_texts,
+        non_empty_segs,
+        track_id,
+        duration_ms,
+        language=language,
+    )
+    return doc, "\n".join(line_texts)
+
+
 def _release_torch_memory() -> None:
     gc.collect()
     try:
@@ -465,6 +507,48 @@ def build_lyrics_from_aligned_segments(
         "instrumentalBreaks": breaks,
         "lines": lines_out,
     }
+
+
+def build_lyrics_from_asr_segments(
+    asr_segments: Sequence[Any],
+    track_id: str,
+    duration_ms: int,
+    *,
+    language: str = "pt-BR",
+) -> tuple[dict[str, Any], str]:
+    """
+    Constrói `lyrics.json` e o texto bruto da letra diretamente a partir dos segmentos
+    transcritos pelo Whisper quando nenhuma letra prévia foi encontrada.
+    """
+    non_empty_segs: list[Any] = []
+    line_texts: list[str] = []
+
+    for seg in asr_segments or []:
+        raw_text = seg.get("text", "") if isinstance(seg, dict) else getattr(seg, "text", "")
+        clean_text = " ".join(str(raw_text or "").split()).strip()
+        if not clean_text:
+            continue
+        non_empty_segs.append(seg)
+        line_texts.append(clean_text)
+
+    if not line_texts:
+        doc = build_lyrics_from_aligned_segments(
+            ["Instrumental"],
+            [],
+            track_id,
+            duration_ms,
+            language=language,
+        )
+        return doc, "Instrumental"
+
+    doc = build_lyrics_from_aligned_segments(
+        line_texts,
+        non_empty_segs,
+        track_id,
+        duration_ms,
+        language=language,
+    )
+    return doc, "\n".join(line_texts)
 
 
 def _extract_segment_mean_probs(aligned_segments: Sequence[Any]) -> list[float | None]:
@@ -635,19 +719,18 @@ def _run_forced_alignment_whisper(
     language: str = "auto",
 ) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     raw_lines = [line.strip() for line in raw_lyrics.splitlines() if line.strip()]
-    if not raw_lines:
-        raw_lines = ["Instrumental"]
+    auto_transcribe_mode = len(raw_lines) == 0
 
     allowed_langs, default_bcp47 = _resolve_whisper_languages(language)
     is_multilingual_mix = len(allowed_langs) >= 2
     dominant_lang = (
         _detect_dominant_language(raw_lines, allowed_langs)
-        if allowed_langs
-        else None
+        if allowed_langs and raw_lines
+        else (allowed_langs[0] if len(allowed_langs) == 1 else None)
     )
     bilingual_prompt = (
         _build_bilingual_prompt(raw_lines, allowed_langs)
-        if is_multilingual_mix
+        if is_multilingual_mix and raw_lines
         else None
     )
     whisper_lang = dominant_lang if len(allowed_langs) >= 1 else None
@@ -657,9 +740,13 @@ def _run_forced_alignment_whisper(
         "aligning",
         88,
         (
-            f"Ouvindo vocal bilíngue ({default_bcp47}) para alinhar letra (Whisper ASR + VAD)..."
-            if is_multilingual_mix
-            else "Ouvindo vocal separado para verificar aderencia da letra (Whisper ASR + VAD)..."
+            "Letra não encontrada online — transcrevendo voz automaticamente (Whisper ASR + VAD)..."
+            if auto_transcribe_mode
+            else (
+                f"Ouvindo vocal bilíngue ({default_bcp47}) para alinhar letra (Whisper ASR + VAD)..."
+                if is_multilingual_mix
+                else "Ouvindo vocal separado para verificar aderencia da letra (Whisper ASR + VAD)..."
+            )
         ),
         used_gpu=used_gpu,
     )
@@ -676,12 +763,12 @@ def _run_forced_alignment_whisper(
         detected_whisper_lang = whisper_lang or "pt"
         doc_language = default_bcp47
 
-        def run_with_model(loaded_model: Any) -> tuple[Any, dict[str, Any], Any, str, str]:
+        def run_with_model(loaded_model: Any) -> tuple[Any, dict[str, Any] | None, Any, str, str]:
             transcribe_kwargs: dict[str, Any] = {
                 "language": whisper_lang,
                 "vad": True,
                 "word_timestamps": True,
-                "regroup": False,
+                "regroup": True if auto_transcribe_mode else False,
             }
             if is_multilingual_mix:
                 transcribe_kwargs["condition_on_previous_text"] = False
@@ -702,6 +789,9 @@ def _run_forced_alignment_whisper(
                 if is_multilingual_mix
                 else _whisper_code_to_bcp47(resolved_lang, default_bcp47)
             )
+            if auto_transcribe_mode:
+                return asr_res, None, None, resolved_lang, resolved_bcp47
+
             asr_words = extract_asr_words(getattr(asr_res, "segments", []) or [])
             rec = reconcile_lyrics_with_asr(raw_lines, asr_words, duration_ms)
 
@@ -799,7 +889,15 @@ def _run_forced_alignment_whisper(
                 else:
                     raise
 
-            _ = asr_result
+            if auto_transcribe_mode and asr_result is not None:
+                auto_doc, _ = build_lyrics_from_asr_segments(
+                    getattr(asr_result, "segments", []) or [],
+                    track_id,
+                    duration_ms,
+                    language=doc_language,
+                )
+                return auto_doc, "whisper-auto-transcribe", None
+
             if align_result is not None and getattr(align_result, "segments", None) and reconciled:
                 kept_lines = reconciled["keptLines"]
                 initial_doc = build_lyrics_from_aligned_segments(
@@ -1153,6 +1251,16 @@ def main() -> int:
                 language=effective_language,
             )
 
+            transcribed_raw_lyrics = (
+                "\n".join(
+                    str(line.get("text") or "").strip()
+                    for line in lyrics_doc.get("lines", [])
+                    if str(line.get("text") or "").strip()
+                )
+                if alignment_method == "whisper-auto-transcribe"
+                else None
+            )
+
             analysis_payload = {
                 "trackId": args.track_id,
                 "durationMs": duration_ms,
@@ -1163,6 +1271,7 @@ def main() -> int:
                 "detectedBpm": detected_bpm,
                 "waveformPeaks": waveform_peaks,
                 "alignmentMethod": alignment_method,
+                "transcribedRawLyrics": transcribed_raw_lyrics,
                 "syncReport": sync_report,
                 "lyrics": lyrics_doc,
                 "usedGpu": used_gpu,
@@ -1277,6 +1386,16 @@ def main() -> int:
                 language=args.language,
             )
 
+        transcribed_raw_lyrics = (
+            "\n".join(
+                str(line.get("text") or "").strip()
+                for line in lyrics_doc.get("lines", [])
+                if str(line.get("text") or "").strip()
+            )
+            if alignment_method == "whisper-auto-transcribe"
+            else None
+        )
+
         analysis_payload = {
             "trackId": args.track_id,
             "durationMs": duration_ms,
@@ -1287,6 +1406,7 @@ def main() -> int:
             "detectedBpm": detected_bpm,
             "waveformPeaks": waveform_peaks,
             "alignmentMethod": alignment_method,
+            "transcribedRawLyrics": transcribed_raw_lyrics,
             "syncReport": sync_report,
             "lyrics": lyrics_doc,
             "usedGpu": used_gpu,

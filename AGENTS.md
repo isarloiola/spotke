@@ -74,7 +74,7 @@ que já foi decidido e testado:
 
 - **Regra de catálogo:** apenas músicas existentes fornecidas pelo artista
   dono da obra ou repertório autorizado do bar (MP3/WAV/FLAC) com origem/autorização
-  registrada. O importador do YouTube foi removido e nunca deve ser reintroduzido.
+  registrada — com a exceção autorizada na seção 8 para preparação em lote no estúdio local.
 - **Persistência local do estúdio:** `data/studio-state.json` (faixas, origens,
   tombstones, bares customizados e histórico de exportações) e `data/media/`
   ficam apenas em disco local (ignorados pelo Git, junto com `*.spotke` e `exports/`).
@@ -92,3 +92,11 @@ que já foi decidido e testado:
 ## 7. Exceção autorizada: microfone pelo celular (experimental)
 
 O dono do projeto autorizou, em dez/2026, um modo **experimental e desligado por padrão** de microfone pelo celular do cliente (WebRTC), com atraso aceito. A regra do §3 continua valendo para o caminho padrão: o motor de áudio e o player nunca capturam microfone; só o cardápio (`PhoneMicPanel`) usa `getUserMedia` e apenas quando o dono do bar liga a opção. Detalhes em `docs/arquitetura.md` §12.
+
+## 8. Exceção autorizada: importador de link e playlist do YouTube em lote (estúdio local)
+
+O dono do projeto autorizou, em dez/2026, o importador local do YouTube (vídeo único e **playlist completa**) no estúdio (`/compositor`) via `yt-dlp` + `FFmpeg` + GTX 1050 Ti:
+
+- Cada faixa da playlist é baixada em MP3 local (`data/media/`), tem a letra buscada automaticamente (LRCLIB / lyrics.ovh) ou transcrita via Whisper quando ausente, passa pela separação MDX-Net na GTX 1050 Ti (1 por vez), normalização para `-14 LUFS` e sincronização palavra por palavra.
+- Toda faixa importada por lote é salva em `data/studio-state.json` com status `ready_for_review` (**nunca** publicada automaticamente no cardápio nem exportada direto), para que o operador revise letra, metadados e origem/autorização antes de publicar ou gerar pacotes `.spotke`.
+- Áudios baixados, estado do lote (`data/youtube-batches.json`), stems e pacotes `.spotke` ficam apenas em disco local (ignorados pelo Git) e as versões CUDA 12.1 fixadas na seção 5 continuam inalteradas.

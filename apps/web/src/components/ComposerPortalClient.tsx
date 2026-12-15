@@ -9,6 +9,7 @@ import type { LyricsSearchCandidate } from '@/lib/lyrics-lookup';
 import { formatTimecode } from '@/lib/lyrics-editor-utils';
 import { ArtistPicker, type ArtistSuggestion } from './ArtistPicker';
 import { LyricsSyncStudio } from './LyricsSyncStudio';
+import { YouTubeBatchImporter } from './YouTubeBatchImporter';
 
 interface TrackJobView {
   id: string;
@@ -1892,6 +1893,14 @@ export function ComposerPortalClient() {
                     </div>
                   );
                 })()}
+
+              <YouTubeBatchImporter
+                onTracksUpdated={() => void loadTracks()}
+                onOpenTrack={(trackId) => {
+                  setSelectedId(trackId);
+                  setActiveTab('review');
+                }}
+              />
 
               {/* Rascunho de áudio local aguardando letra + IA */}
               {selectedTrack &&

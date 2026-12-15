@@ -60,6 +60,7 @@ export interface LocalGpuAnalysisResult {
   waveformPeaks: number[];
   language?: string;
   alignmentMethod?: string | null;
+  transcribedRawLyrics?: string | null;
   syncReport?: TrackSyncReport | null;
   lyrics: LyricsDocument;
   usedGpu: boolean;

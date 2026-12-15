@@ -704,6 +704,7 @@ export class ComposerPortalService {
       tiktok?: string | null;
     },
     artists?: TrackArtistCredit[],
+    sourceUrl?: string | null,
   ) {
     const trackId = randomUUID();
     const safeName = input.uploadFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -792,7 +793,7 @@ export class ComposerPortalService {
       composerHandle: normalizedHandle,
       genre: input.genre,
       language: language.trim() || 'auto',
-      sourceUrl: null,
+      sourceUrl: sourceUrl?.trim() || null,
       isOriginal: input.isOriginal ?? true,
       socialLinks:
         instagram || spotify || tiktok
@@ -872,6 +873,13 @@ export class ComposerPortalService {
     if (analysis.language && analysis.language.trim()) {
       track.language = analysis.language.trim();
     }
+    if (
+      analysis.transcribedRawLyrics &&
+      analysis.transcribedRawLyrics.trim() &&
+      (!track.rawLyricsText || track.rawLyricsText.trim().length < 10)
+    ) {
+      track.rawLyricsText = analysis.transcribedRawLyrics.trim();
+    }
     track.alignmentMethod = analysis.alignmentMethod ?? null;
     track.syncReport = analysis.syncReport ?? null;
     track.hasRealAudio = true;
@@ -880,17 +888,21 @@ export class ComposerPortalService {
     track.lyricsKey = `tracks/${track.id}/lyrics.json`;
     track.lyrics = lyricsDocumentSchema.parse(analysis.lyrics);
     track.status = preservePublished ? 'published' : 'ready_for_review';
+    const autoTranscribed = analysis.alignmentMethod === 'whisper-auto-transcribe';
     const syncedByAi =
+      autoTranscribed ||
       analysis.alignmentMethod === 'whisper-verified-align' ||
       analysis.alignmentMethod === 'whisper-forced-align';
     track.processingProgress = {
       stage: 'completed',
       percent: 100,
-      message: syncedByAi
-        ? 'Sincronização automática verificada por IA (Whisper) concluída!'
-        : analysis.usedGpu
-          ? 'Separação concluída na GTX 1050 Ti!'
-          : 'Separação e análise concluídas!',
+      message: autoTranscribed
+        ? 'Letra transcrita e sincronizada automaticamente por IA (Whisper)!'
+        : syncedByAi
+          ? 'Sincronização automática verificada por IA (Whisper) concluída!'
+          : analysis.usedGpu
+            ? 'Separação concluída na GTX 1050 Ti!'
+            : 'Separação e análise concluídas!',
       usedGpu: analysis.usedGpu,
     };
     track.updatedAt = nowIso;
@@ -927,6 +939,7 @@ export class ComposerPortalService {
     trackId: string,
     options?: {
       simulateCommercialBlock?: boolean;
+      allowAutoTranscribe?: boolean;
       rawLyricsText?: string;
       title?: string;
       artistDisplay?: string;
@@ -979,7 +992,7 @@ export class ComposerPortalService {
       };
     }
 
-    if (!track.rawLyricsText || track.rawLyricsText.trim().length < 10) {
+    if (!options?.allowAutoTranscribe && (!track.rawLyricsText || track.rawLyricsText.trim().length < 10)) {
       throw new DomainError(
         'Cole a letra completa da música (mínimo 10 caracteres) antes de sincronizar.',
         400,
@@ -1080,7 +1093,10 @@ export class ComposerPortalService {
           },
         });
       } else {
-        const durationMs = 165_000;
+        if (options?.allowAutoTranscribe && (!track.rawLyricsText || track.rawLyricsText.trim().length < 10)) {
+          track.rawLyricsText = 'Letra transcrita automaticamente pela IA (revisão pendente)';
+        }
+        const durationMs = track.durationMs ?? 165_000;
         this.handlePipelineWebhook({
           jobId: job.id,
           trackId: track.id,
@@ -1326,6 +1342,9 @@ export class ComposerPortalService {
       spotifyUrl?: string | null;
       tiktokUrl?: string | null;
       origin?: TrackOrigin | null;
+      sourceUrl?: string | null;
+      durationMs?: number | null;
+      rawLyricsText?: string;
     },
   ): ComposerTrackRecord {
     const track = this.getTrackById(trackId);
@@ -1339,6 +1358,15 @@ export class ComposerPortalService {
 
     if (typeof patch.title === 'string' && patch.title.trim()) {
       track.title = patch.title.trim();
+    }
+    if (typeof patch.sourceUrl === 'string') {
+      track.sourceUrl = patch.sourceUrl.trim() || null;
+    }
+    if (typeof patch.durationMs === 'number' && Number.isFinite(patch.durationMs) && patch.durationMs > 0) {
+      track.durationMs = Math.round(patch.durationMs);
+    }
+    if (typeof patch.rawLyricsText === 'string') {
+      track.rawLyricsText = patch.rawLyricsText.trim();
     }
     const normalizedArtists = patch.artists ? normalizeArtistCredits(patch.artists) : null;
     if (normalizedArtists && normalizedArtists.length > 0) {

@@ -16,6 +16,10 @@ from lyrics_verifier import (  # noqa: E402
     reconcile_lyrics_with_asr,
     verify_and_repair_lyrics,
 )
+from download_youtube_audio import (  # noqa: E402
+    is_valid_youtube_url,
+    parse_youtube_title_artist,
+)
 from process_track_job import (  # noqa: E402
     _build_bilingual_prompt,
     _detect_dominant_language,
@@ -25,6 +29,7 @@ from process_track_job import (  # noqa: E402
     _run_forced_alignment_whisper,
     align_lyrics_with_vocal_activity,
     build_lyrics_from_aligned_segments,
+    build_lyrics_from_asr_segments,
     compute_waveform_peaks_from_samples,
     detect_musical_key_from_chroma,
 )
@@ -450,6 +455,58 @@ class Local1050TiWorkerTests(unittest.TestCase):
         self.assertIsNotNone(prompt)
         self.assertIn("Dime qué quieres", prompt or "")
         self.assertIn("I know you want me tonight", prompt or "")
+
+    def test_youtube_url_title_parser_and_asr_fallback_lyrics(self) -> None:
+        self.assertTrue(is_valid_youtube_url("https://www.youtube.com/playlist?list=PL123"))
+        self.assertTrue(is_valid_youtube_url("https://music.youtube.com/watch?v=abc123"))
+        self.assertFalse(is_valid_youtube_url("https://notyoutube.example.com/watch?v=1"))
+
+        title, artist = parse_youtube_title_artist(
+            "MORADA - É Tudo Sobre Você [Clipe Oficial]",
+            uploader="MORADAVEVO",
+        )
+        self.assertEqual(title, "É Tudo Sobre Você")
+        self.assertEqual(artist, "MORADA")
+
+        title_topic, artist_topic = parse_youtube_title_artist(
+            "Estrelas no Ceu (Official Audio)",
+            uploader="Banda Teste - Topic",
+        )
+        self.assertEqual(title_topic, "Estrelas no Ceu")
+        self.assertEqual(artist_topic, "Banda Teste")
+
+        asr_segs = [
+            {
+                "text": "Primeiro verso cantado",
+                "start": 2.5,
+                "end": 5.5,
+                "words": [
+                    {"word": "Primeiro", "start": 2.5, "end": 3.4},
+                    {"word": "verso", "start": 3.5, "end": 4.2},
+                    {"word": "cantado", "start": 4.3, "end": 5.5},
+                ],
+            },
+            {
+                "text": "Segundo verso automatico",
+                "start": 6.0,
+                "end": 9.2,
+                "words": [
+                    {"word": "Segundo", "start": 6.0, "end": 7.0},
+                    {"word": "verso", "start": 7.1, "end": 8.0},
+                    {"word": "automatico", "start": 8.1, "end": 9.2},
+                ],
+            },
+        ]
+        doc, raw_text = build_lyrics_from_asr_segments(
+            asr_segs,
+            "11111111-1111-4111-8111-111111111199",
+            15_000,
+            language="pt-BR",
+        )
+        self.assertEqual(raw_text, "Primeiro verso cantado\nSegundo verso automatico")
+        self.assertEqual(len(doc["lines"]), 2)
+        self.assertEqual(doc["lines"][0]["startMs"], 2500)
+        self.assertEqual(doc["lines"][1]["words"][-1]["endMs"] if "endMs" in doc["lines"][1]["words"][-1] else doc["lines"][1]["words"][-1]["t1"], 9200)
 
 
 if __name__ == "__main__":
